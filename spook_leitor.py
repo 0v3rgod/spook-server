@@ -12,7 +12,7 @@ Okular-inspired features:
 - Dynamic zoom and page fit
 - Jump to page number
 - Full keyboard navigation (PageUp/Down, arrows, j/k, space)
-- Auto-sync with Oracle Relay (http://100.70.88.101:5000)
+- Auto-sync with Spook Relay (Umbrel http://100.71.233.76:5000, reserva Oracle 100.70.88.101)
 - Cross-device position sync (SHA-256 book ID)
 """
 
@@ -38,7 +38,7 @@ from gi.repository import Gtk, Gdk, GLib, Pango
 
 # ============================ CONFIG ============================
 
-ORACLE_RELAY_URL = "http://100.70.88.101:5000"
+ORACLE_RELAY_URL = "http://100.71.233.76:5000"  # primario=Umbrel (nome mantido por compat); reserva=Oracle 100.70.88.101
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-reader"
 POSICOES_FILE = CACHE_DIR / "positions.json"
@@ -567,8 +567,9 @@ class SpookLeitorManager:
         raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         raiz.add_css_class("spook-root")
 
-        # Header
-        cabeca = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        # Header (duas linhas: titulo/status e botoes que quebram em 460 px)
+        cabeca = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        linha_tit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         tit_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         tit = Gtk.Label(label="SPOOK // READER", xalign=0)
         tit.add_css_class("spook-title")
@@ -577,27 +578,37 @@ class SpookLeitorManager:
         sub.add_css_class("spook-ok")
         tit_box.append(tit)
         tit_box.append(sub)
-        cabeca.append(tit_box)
+        linha_tit.append(tit_box)
 
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
-        cabeca.append(spacer)
+        linha_tit.append(spacer)
 
         self.status_biblioteca_label = Gtk.Label(label="● ORACLE RELAY", xalign=1)
         self.status_biblioteca_label.add_css_class("spook-status")
         self.status_biblioteca_label.add_css_class("spook-ok")
-        cabeca.append(self.status_biblioteca_label)
+        linha_tit.append(self.status_biblioteca_label)
+        cabeca.append(linha_tit)
+
+        acoes = Gtk.FlowBox()
+        acoes.set_selection_mode(Gtk.SelectionMode.NONE)
+        acoes.set_max_children_per_line(4)
+        acoes.set_min_children_per_line(1)
+        acoes.set_homogeneous(False)
+        acoes.set_row_spacing(6)
+        acoes.set_column_spacing(6)
 
         btn_abrir = Gtk.Button(label="+ OPEN FILE")
         btn_abrir.add_css_class("spook-btn")
         btn_abrir.add_css_class("spook-accent")
         btn_abrir.connect("clicked", lambda _: self._escolher_arquivo_local())
-        cabeca.append(btn_abrir)
+        acoes.append(btn_abrir)
 
         btn_gdrive = Gtk.Button(label="GOOGLE DRIVE")
         btn_gdrive.add_css_class("spook-btn")
         btn_gdrive.connect("clicked", lambda _: self._abrir_google_drive())
-        cabeca.append(btn_gdrive)
+        acoes.append(btn_gdrive)
+        cabeca.append(acoes)
 
         raiz.append(cabeca)
 
@@ -903,57 +914,69 @@ class SpookLeitorManager:
         raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         raiz.add_css_class("spook-root")
 
-        # Top Toolbar
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # Top Toolbar: linha 1 (voltar + titulo + pagina) e linha 2 (controles,
+        # que quebra sozinha no painel de 460 px)
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         toolbar.add_css_class("spook-reader-bar")
         toolbar.set_margin_bottom(6)
+        linha_topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
         btn_voltar = Gtk.Button(label="← LIBRARY")
         btn_voltar.add_css_class("spook-btn")
         btn_voltar.connect("clicked", lambda _: self._fechar_visualizador())
-        toolbar.append(btn_voltar)
+        linha_topo.append(btn_voltar)
 
         self.label_titulo_leitor = Gtk.Label(label="", xalign=0)
         self.label_titulo_leitor.add_css_class("spook-reader-title")
         self.label_titulo_leitor.set_hexpand(True)
         self.label_titulo_leitor.set_ellipsize(Pango.EllipsizeMode.END)
-        toolbar.append(self.label_titulo_leitor)
-
-        btn_ant = Gtk.Button(label="▲ PREV")
-        btn_ant.add_css_class("spook-btn")
-        btn_ant.connect("clicked", lambda _: self._pagina_anterior())
-        toolbar.append(btn_ant)
+        linha_topo.append(self.label_titulo_leitor)
 
         self.label_pagina_leitor = Gtk.Button(label="Page 1 / 1")
         self.label_pagina_leitor.add_css_class("spook-btn")
         self.label_pagina_leitor.connect("clicked", lambda _: self._abrir_dialogo_pular_pagina())
-        toolbar.append(self.label_pagina_leitor)
+        linha_topo.append(self.label_pagina_leitor)
+        toolbar.append(linha_topo)
+
+        controles = Gtk.FlowBox()
+        controles.set_selection_mode(Gtk.SelectionMode.NONE)
+        controles.set_max_children_per_line(8)
+        controles.set_min_children_per_line(1)
+        controles.set_homogeneous(False)
+        controles.set_row_spacing(6)
+        controles.set_column_spacing(6)
+
+        btn_ant = Gtk.Button(label="▲ PREV")
+        btn_ant.add_css_class("spook-btn")
+        btn_ant.connect("clicked", lambda _: self._pagina_anterior())
+        controles.append(btn_ant)
 
         btn_prox = Gtk.Button(label="NEXT ▼")
         btn_prox.add_css_class("spook-btn")
         btn_prox.connect("clicked", lambda _: self._proxima_pagina())
-        toolbar.append(btn_prox)
+        controles.append(btn_prox)
 
         btn_zoom_out = Gtk.Button(label="−")
         btn_zoom_out.add_css_class("spook-btn")
         btn_zoom_out.connect("clicked", lambda _: self._alterar_zoom(-0.2))
-        toolbar.append(btn_zoom_out)
+        controles.append(btn_zoom_out)
 
         btn_zoom_in = Gtk.Button(label="+")
         btn_zoom_in.add_css_class("spook-btn")
         btn_zoom_in.connect("clicked", lambda _: self._alterar_zoom(0.2))
-        toolbar.append(btn_zoom_in)
+        controles.append(btn_zoom_in)
 
         btn_dark = Gtk.Button(label="🌙 TERMINAL")
         btn_dark.add_css_class("spook-btn")
         btn_dark.add_css_class("spook-ok-btn")
         btn_dark.connect("clicked", lambda b: self._toggle_modo_escuro(b))
-        toolbar.append(btn_dark)
+        controles.append(btn_dark)
 
         btn_toc = Gtk.Button(label="📖 CONTENTS")
         btn_toc.add_css_class("spook-btn")
         btn_toc.connect("clicked", lambda _: self._abrir_sumario())
-        toolbar.append(btn_toc)
+        controles.append(btn_toc)
+        toolbar.append(controles)
 
         raiz.append(toolbar)
 

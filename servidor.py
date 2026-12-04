@@ -149,7 +149,7 @@ def carregar_configuracao():
 CONFIGURACAO = carregar_configuracao()
 # O "relay" é a VM Oracle (spook-relay.service), hub do chat/tasks/IA.
 # (antes apontava para o Redmi 100.79.55.68, aposentado em 2026-09-16)
-HUB_URL = os.getenv("SPOOK_HUB_URL", "http://100.70.88.101:5000")
+HUB_URL = os.getenv("SPOOK_HUB_URL", "http://100.71.233.76:5000")  # primario=Umbrel; reserva=Oracle 100.70.88.101
 relay_bridge_sio = None
 FILEBROWSER_URL = CONFIGURACAO.get("FILEBROWSER_URL", "").rstrip("/")
 FILEBROWSER_USERNAME = CONFIGURACAO.get("FILEBROWSER_USERNAME", "")
@@ -2049,13 +2049,13 @@ def iniciar_relay_bridge():
     """Conecta este servidor Arch ao hub do Redmi como cliente, para sincronismo instantaneo."""
     global relay_bridge_sio
     import socketio as sio_client
-    print(f"[BRIDGE] Iniciando conexão com o hub do Redmi em {HUB_URL}...", flush=True)
+    print(f"[BRIDGE] Iniciando conexão com o hub (relay) em {HUB_URL}...", flush=True)
     sio = sio_client.Client(reconnection_delay=5, reconnection_delay_max=30)
     relay_bridge_sio = sio
     token = obter_token_sessao()
     @sio.on("connect")
     def on_connect():
-        print(f"[BRIDGE] Conectado ao hub do Redmi: {HUB_URL}", flush=True)
+        print(f"[BRIDGE] Conectado ao hub (relay): {HUB_URL}", flush=True)
         try:
             sio.emit("info_arch", coletar_info_servidor())
         except Exception as e:

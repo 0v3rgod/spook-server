@@ -35,7 +35,7 @@ from spook_horas import SpookHorasManager
 
 # ============================== CONFIG ==============================
 
-RELAY_URL = "http://100.70.88.101:5000"
+RELAY_URL = "http://100.71.233.76:5000"  # primario=Umbrel; reserva=Oracle 100.70.88.101
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-pad"
 NOTAS_FILE = CACHE_DIR / "notas.json"
@@ -906,11 +906,23 @@ class SpookPadManager:
             lbl.add_css_class(classe)
         return lbl
 
-    def _icone_svg(self, nome, tamanho=18):
-        """Carrega um ícone SVG dos assets SPOOK (para abas de navegação)."""
+    def _icone_svg(self, nome, tamanho=18, cor="#F4F1FF"):
+        """Carrega um ícone SVG dos assets SPOOK (para abas de navegação).
+
+        Os SVGs usam fill="currentColor", que o GTK nao resolve (viraria uma
+        mancha preta). Grava uma copia com a cor fixa em ~/.cache e carrega.
+        """
         path = Path.home() / ".local/share/icons/spook" / f"{nome}.svg"
         try:
-            img = Gtk.Image.new_from_file(str(path))
+            cache = Path.home() / ".cache" / "spook-icones"
+            cache.mkdir(parents=True, exist_ok=True)
+            alvo = cache / f"{nome}-{cor.lstrip('#')}.svg"
+            if not alvo.exists():
+                alvo.write_text(
+                    path.read_text(encoding="utf-8").replace("currentColor", cor),
+                    encoding="utf-8",
+                )
+            img = Gtk.Image.new_from_file(str(alvo))
             img.set_pixel_size(tamanho)
             return img
         except Exception:
@@ -1088,7 +1100,14 @@ class SpookPadManager:
         caixa.append(topo)
 
         # NOTAS | TAREFAS | FINANÇAS | HOURS — pills with icons (same style as Android app)
-        seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # FlowBox: em 460 px as pills quebram para a linha de baixo em vez de esticar a pagina
+        seg = Gtk.FlowBox()
+        seg.set_selection_mode(Gtk.SelectionMode.NONE)
+        seg.set_max_children_per_line(4)
+        seg.set_min_children_per_line(1)
+        seg.set_homogeneous(False)
+        seg.set_row_spacing(6)
+        seg.set_column_spacing(6)
 
         def _pill(texto, icone_svg, icone_msi, vista_nome, variant_class):
             conteudo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1246,14 +1265,17 @@ class SpookPadManager:
         
         caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         caixa.add_css_class("spook-root")
-        caixa.set_margin_start(16)
-        caixa.set_margin_end(16)
+        caixa.set_margin_start(8)
+        caixa.set_margin_end(8)
         caixa.set_margin_top(16)
         caixa.set_margin_bottom(16)
 
         # ===== HEADER: Title + Month Navigation + Actions =====
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        # Duas linhas: (titulo + acoes) e (mes anterior/proximo). Em 460 px
+        # a fileira unica antiga pedia 733 px e esticava o painel inteiro.
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         header.set_valign(Gtk.Align.CENTER)
+        linha_topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
         # Title
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -1263,12 +1285,12 @@ class SpookPadManager:
         self.lbl_finance_subtitle.add_css_class("finance-subtitle")
         title_box.append(self.lbl_finance_title)
         title_box.append(self.lbl_finance_subtitle)
-        header.append(title_box)
+        linha_topo.append(title_box)
 
         # Spacer
         spacer = Gtk.Box()
         spacer.set_hexpand(True)
-        header.append(spacer)
+        linha_topo.append(spacer)
 
         # Month navigation
         month_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1282,7 +1304,7 @@ class SpookPadManager:
 
         self.lbl_fin_mes = Gtk.Label(label="", xalign=0.5)
         self.lbl_fin_mes.add_css_class("finance-month-label")
-        self.lbl_fin_mes.set_size_request(160, -1)
+        self.lbl_fin_mes.set_size_request(120, -1)
         month_box.append(self.lbl_fin_mes)
 
         self.btn_fin_next = Gtk.Button()
@@ -1290,8 +1312,6 @@ class SpookPadManager:
         self.btn_fin_next.set_child(Gtk.Label(label="▶"))
         self.btn_fin_next.connect("clicked", lambda *_: self._fin_mudar_mes(1))
         month_box.append(self.btn_fin_next)
-
-        header.append(month_box)
 
         # Actions: Calendar + Refresh
         actions_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1319,8 +1339,10 @@ class SpookPadManager:
         self.btn_fin_refresh.set_child(self._icone_msi("\ue5d5", "fin-ico-sync"))
         self.btn_fin_refresh.connect("clicked", lambda *_: self.pedir_finance())
         actions_box.append(self.btn_fin_refresh)
+        linha_topo.append(actions_box)
 
-        header.append(actions_box)
+        header.append(linha_topo)
+        header.append(month_box)
         caixa.append(header)
 
         # ===== MAIN CONTENT: Stack for Dashboard / Installments / Calendar =====
@@ -2735,7 +2757,7 @@ class SpookPadManager:
         try:
             token = hub_store.obter_token_sessao()
             r = requests.post(
-                f"http://100.70.88.101:5000/finance",
+                f"http://100.71.233.76:5000/finance",
                 json=expense_data,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
@@ -2756,7 +2778,7 @@ class SpookPadManager:
             token = hub_store.obter_token_sessao()
             expense_id = expense_data.pop("id", "")
             r = requests.post(
-                f"http://100.70.88.101:5000/finance/{expense_id}",
+                f"http://100.71.233.76:5000/finance/{expense_id}",
                 json=expense_data,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
@@ -2800,7 +2822,7 @@ class SpookPadManager:
         try:
             token = hub_store.obter_token_sessao()
             r = requests.delete(
-                f"http://100.70.88.101:5000/finance/{expense_id}",
+                f"http://100.71.233.76:5000/finance/{expense_id}",
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
             )

@@ -36,7 +36,7 @@ from relatorio_doc import D, _aplica_fonte, _pacote_pandoc, _par, _run
 
 # ============================== CONFIG ==============================
 
-RELAY_URL = "http://100.70.88.101:5000"
+RELAY_URL = "http://100.71.233.76:5000"  # primario=Umbrel; reserva=Oracle 100.70.88.101
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-horas"
 DIAS_FILE = CACHE_DIR / "dias.json"

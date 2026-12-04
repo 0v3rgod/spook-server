@@ -4,6 +4,7 @@ import datetime
 import json
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -20,6 +21,10 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 import sys
+PANEL_MODE = "--panel" in sys.argv
+if PANEL_MODE:
+    # sinal pode chegar antes do handler real existir: ignora em vez de morrer
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
 BASE = Path.home() / "pentestlink-servidor"
 if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
@@ -32,18 +37,47 @@ BATERIA_CELULAR = Path("/tmp/bateria_celular.txt")
 CELULAR_STATUS = Path("/tmp/celular_status.json")
 CELULAR_STATUS_PY = BASE / "celular_status.py"
 API_BASE = "http://127.0.0.1:5000"
-# Hub: Oracle Relay (sempre online, independente do notebook).
-HUB_URL = "http://100.70.88.101:5000"
+# Hub (relay): Umbrel e o primario; Oracle fica como reserva.
+UMBREL_URL = "http://100.71.233.76:5000"
+ORACLE_URL = "http://100.70.88.101:5000"
+HUB_URL = UMBREL_URL
 SOCKET_URL = HUB_URL
 MIDIA_OVERLAY_DIR = Path("/tmp/spook_media_overlay")
 ICON_ROUND = Path.home() / ".local/share/icons/spook_round.png"
 
+# IPs Tailscale (painel de dispositivos)
+IP_ARCH = "100.78.69.110"
+IP_UMBREL = "100.71.233.76"
+IP_ORACLE = "100.70.88.101"
+IP_POCO = "100.66.95.80"
 
 ICON = ICON_ROUND if ICON_ROUND.exists() else Path.home() / ".local/share/icons/spook.png"
-AI_URL = "http://100.70.88.101:5000/ia"
+AI_URL = f"{HUB_URL}/ia"
 # Log de TODOS os eventos socket (catch-all). Desligado por padrao: com o socket
 # reconectando, o dump de cada evento enchia o journal (1,1M linhas em 2 dias).
 DEBUG_EVENTOS = bool(os.environ.get("SPOOK_OVERLAY_DEBUG"))
+
+
+# CSS exclusivo do painel: provider separado e com prioridade alta, senao o
+# tema (adw-gtk3) e o CSS do PAD/READER (adicionados depois) vencem a regra.
+CSS_PAINEL = """
+notebook.spook-tabs > header > tabs > tab {
+  padding: 8px 6px; font-size: 11px;
+}
+button {
+  padding: 6px 10px; min-height: 0; min-width: 0;
+}
+.finance-action-btn,
+.finance-nav-btn {
+  min-width: 28px; min-height: 28px; padding: 0;
+}
+.finance-fab {
+  min-width: 48px; min-height: 48px;
+}
+.pad-seg-btn {
+  padding: 5px 8px;
+}
+"""
 
 CSS = """
 
@@ -157,10 +191,16 @@ CSS = """
 .finance-btn-cancel:hover { background: #2A2736; border-color: #6E6A81; }
 .finance-btn-delete { background: transparent; color: #FF5C6C; border: 1px solid #FF5C6C; border-radius: 10px; padding: 10px 24px; font-size: 13px; font-weight: 600; }
 .finance-btn-delete:hover { background: rgba(255, 92, 108, 0.15); }
-window.spook {
+.spook {
   background: #0B0A12; color: #F4F1FF;
   font-family: "Roboto", "Noto Sans", sans-serif;
   font-size: 14px;
+}
+/* Painel layer-shell: superficie transparente + cartao arredondado */
+.spook-panel { background: transparent; box-shadow: none; }
+.spook-panel-root {
+  border: 1px solid #3A3648;
+  border-radius: 18px;
 }
 .spook-root { background: #0B0A12; padding: 16px; }
 .spook-neon {
@@ -663,6 +703,13 @@ class SpookOverlay(Gtk.Application):
         self.android_cpu_label = Gtk.Label(xalign=0)
         self.android_temp_label = Gtk.Label(xalign=0)
         self.android_load_label = Gtk.Label(xalign=0)
+        self.umbrel_status_label = Gtk.Label(xalign=0)
+        self.umbrel_ram_label = Gtk.Label(xalign=0)
+        self.umbrel_disk_label = Gtk.Label(xalign=0)
+        self.umbrel_cpu_label = Gtk.Label(xalign=0)
+        self.umbrel_temp_label = Gtk.Label(xalign=0)
+        self.umbrel_load_label = Gtk.Label(xalign=0)
+        self._ips_visiveis = False
         self.stop_threads = False
         self._enviando_arquivo = False
         self.local_label = Gtk.Label(xalign=0, wrap=True)
@@ -701,6 +748,18 @@ class SpookOverlay(Gtk.Application):
         self.hub_sub_tabs = None
         self.hub_pages = None
         self.janela = None
+        self._mostrar_ao_pronto = (
+            os.environ.get("SPOOK_PANEL_SHOW") == "1"
+            or Path("/tmp/spook-panel-show").exists()
+        )
+        if self._mostrar_ao_pronto:
+            try:
+                Path("/tmp/spook-panel-show").unlink()
+            except OSError:
+                pass
+        if PANEL_MODE:
+            # SIGUSR1 = mostrar/esconder o painel (o atalho do Hyprland manda isso)
+            signal.signal(signal.SIGUSR1, lambda *_: GLib.idle_add(self._alternar_painel))
 
     def do_activate(self):
         if self.janela is not None:
@@ -712,12 +771,20 @@ class SpookOverlay(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(
             display, css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
         )
+        if PANEL_MODE:
+            css_painel = Gtk.CssProvider()
+            css_painel.load_from_data(CSS_PAINEL.encode())
+            Gtk.StyleContext.add_provider_for_display(
+                display, css_painel, Gtk.STYLE_PROVIDER_PRIORITY_USER + 100
+            )
 
         janela = Gtk.ApplicationWindow(application=self)
         janela.set_title("SPOOK")
         janela.set_default_size(640, 800)
         janela.set_resizable(True)
         janela.add_css_class("spook")
+        if PANEL_MODE:
+            self._configurar_painel(janela)
         if ICON.exists():
             try:
                 pix = GdkPixbuf.Pixbuf.new_from_file_at_size(str(ICON), 64, 64)
@@ -728,6 +795,8 @@ class SpookOverlay(Gtk.Application):
 
         raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         raiz.add_css_class("spook-root")
+        if PANEL_MODE:
+            raiz.add_css_class("spook-panel-root")
         raiz.set_hexpand(True)
         raiz.set_vexpand(True)
 
@@ -742,10 +811,13 @@ class SpookOverlay(Gtk.Application):
         titulo = Gtk.Label(label="SPOOK", xalign=0)
         titulo.add_css_class("spook-title")
         titulo.set_hexpand(True)
+        titulo.set_ellipsize(Pango.EllipsizeMode.END)
         cabeca.append(titulo)
         status = Gtk.Label(label="SPOOK // OFFLINE", xalign=1)
         status.add_css_class("spook-sub")
         status.add_css_class("spook-status")
+        status.set_ellipsize(Pango.EllipsizeMode.END)
+        status.set_margin_end(10)
         self.status_label = status
         cabeca.append(status)
         raiz.append(cabeca)
@@ -755,25 +827,29 @@ class SpookOverlay(Gtk.Application):
         fio.set_size_request(-1, 2)
         raiz.append(fio)
 
-        # tornar a janela arrastável clicando no cabeçalho
-        # (GTK4 não tem gtk_window_begin_move; arraste manual via janela.move)
-        drag_origem = {}
+        if not PANEL_MODE:
+            # tornar a janela arrastável clicando no cabeçalho
+            # (GTK4 não tem gtk_window_begin_move; arraste manual via janela.move)
+            drag_origem = {}
 
-        def _on_drag_begin(gesture, x, y):
-            drag_origem.update(px=self.janela.get_position())
+            def _on_drag_begin(gesture, x, y):
+                drag_origem.update(px=self.janela.get_position())
 
-        def _on_drag_update(gesture, dx, dy):
-            self.janela.move(int(drag_origem["px"][0] + dx), int(drag_origem["px"][1] + dy))
+            def _on_drag_update(gesture, dx, dy):
+                self.janela.move(int(drag_origem["px"][0] + dx), int(drag_origem["px"][1] + dy))
 
-        gesto_arraste = Gtk.GestureDrag()
-        gesto_arraste.set_button(Gdk.BUTTON_PRIMARY)
-        gesto_arraste.connect("drag-begin", _on_drag_begin)
-        gesto_arraste.connect("drag-update", _on_drag_update)
-        cabeca.add_controller(gesto_arraste)
+            gesto_arraste = Gtk.GestureDrag()
+            gesto_arraste.set_button(Gdk.BUTTON_PRIMARY)
+            gesto_arraste.connect("drag-begin", _on_drag_begin)
+            gesto_arraste.connect("drag-update", _on_drag_update)
+            cabeca.add_controller(gesto_arraste)
 
         tabs = Gtk.Notebook()
         tabs.add_css_class("spook-tabs")
         tabs.set_vexpand(True)
+        if PANEL_MODE:
+            # se as abas nao couberem, rolam em vez de alargar o painel
+            tabs.set_scrollable(True)
 
         # Abas com ícones SVG (estilo Android bottom nav)
         def _aba_icone_texto(icone_nome, texto):
@@ -812,17 +888,65 @@ class SpookOverlay(Gtk.Application):
         self._pagina_ia = pagina_ia
         self._tabs = tabs
         tabs.connect("switch-page", self._ao_trocar_aba)
+        if PANEL_MODE and os.environ.get("SPOOK_PANEL_PAGE"):
+            try:
+                tabs.set_current_page(int(os.environ["SPOOK_PANEL_PAGE"]))
+            except ValueError:
+                pass
         raiz.append(tabs)
         self._init_socketio()
 
         janela.set_child(raiz)
-        janela.present()
+        if PANEL_MODE:
+            if self._mostrar_ao_pronto:
+                janela.present()
+            else:
+                janela.set_visible(False)
+        else:
+            janela.present()
         self._atualizar()
         GLib.timeout_add_seconds(2, self._atualizar)
         GLib.timeout_add_seconds(6, self._merge_chat_espelho)
         teclado = Gtk.EventControllerKey()
         teclado.connect("key-pressed", self._tecla)
         janela.add_controller(teclado)
+
+
+    def _configurar_painel(self, janela):
+        """Transforma a janela num painel layer-shell (fora das workspaces)."""
+        try:
+            gi.require_version("Gtk4LayerShell", "1.0")
+            from gi.repository import Gtk4LayerShell as LayerShell
+            LayerShell.init_for_window(janela)
+            LayerShell.set_namespace(janela, "spook-panel")
+            LayerShell.set_layer(janela, LayerShell.Layer.TOP)
+            for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM, LayerShell.Edge.RIGHT):
+                LayerShell.set_anchor(janela, edge, True)
+                LayerShell.set_margin(janela, edge, 8)
+            LayerShell.set_exclusive_zone(janela, 0)
+            LayerShell.set_keyboard_mode(janela, LayerShell.KeyboardMode.ON_DEMAND)
+            print("[OVERLAY] painel layer-shell ativo", flush=True)
+        except Exception as e:
+            # X11/teste: segue como janela normal, mas com o tamanho do painel
+            print(f"[OVERLAY] layer-shell indisponivel: {e}", flush=True)
+        janela.set_decorated(False)
+        janela.set_default_size(460, 1064)
+        janela.add_css_class("spook-panel")
+
+    def _alternar_painel(self):
+        """Mostra/esconde o painel; chamado pelo SIGUSR1 do atalho."""
+        if not PANEL_MODE:
+            return False
+        if self.janela is None:
+            # sinal chegou antes da janela existir: mostra assim que criar
+            self._mostrar_ao_pronto = True
+            return False
+        if self.janela.get_visible():
+            self.janela.set_visible(False)
+        else:
+            self._mostrar_ao_pronto = False
+            self.janela.present()
+        return False
 
     def _ao_trocar_aba(self, _nb, pagina, _indice):
         # entrar na aba PAD ja' mostra o estado mais novo (o poll de 20 s cobre o resto)
@@ -841,9 +965,26 @@ class SpookOverlay(Gtk.Application):
 
     def _tecla(self, _ctrl, keyval, _code, _state):
         if keyval == Gdk.KEY_Escape:
-            self.janela.close()
+            if PANEL_MODE:
+                self.janela.set_visible(False)
+            else:
+                self.janela.close()
             return True
         return False
+
+    def _fluxo(self, filhos, max_por_linha=4, espaco=6):
+        """Fileira de botoes que quebra linha (cabe no painel de 460 px)."""
+        fluxo = Gtk.FlowBox()
+        fluxo.set_selection_mode(Gtk.SelectionMode.NONE)
+        fluxo.set_max_children_per_line(max_por_linha)
+        fluxo.set_min_children_per_line(1)
+        fluxo.set_homogeneous(False)
+        fluxo.set_row_spacing(espaco)
+        fluxo.set_column_spacing(espaco)
+        fluxo.set_valign(Gtk.Align.CENTER)
+        for filho in filhos:
+            fluxo.append(filho)
+        return fluxo
 
     def _card(self, titulo, filhos):
         caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -974,11 +1115,23 @@ class SpookOverlay(Gtk.Application):
         btn.set_child(box)
         return btn
 
-    def _icone_svg(self, nome, tamanho=18):
-        """Carrega um ícone SVG dos assets SPOOK (para abas de navegação)."""
+    def _icone_svg(self, nome, tamanho=18, cor="#F4F1FF"):
+        """Carrega um ícone SVG dos assets SPOOK (para abas de navegação).
+
+        Os SVGs usam fill="currentColor", que o GTK nao resolve (viraria uma
+        mancha preta). Grava uma copia com a cor fixa em ~/.cache e carrega.
+        """
         path = Path.home() / ".local/share/icons/spook" / f"{nome}.svg"
         try:
-            img = Gtk.Image.new_from_file(str(path))
+            cache = Path.home() / ".cache" / "spook-icones"
+            cache.mkdir(parents=True, exist_ok=True)
+            alvo = cache / f"{nome}-{cor.lstrip('#')}.svg"
+            if not alvo.exists():
+                alvo.write_text(
+                    path.read_text(encoding="utf-8").replace("currentColor", cor),
+                    encoding="utf-8",
+                )
+            img = Gtk.Image.new_from_file(str(alvo))
             img.set_pixel_size(tamanho)
             return img
         except Exception:
@@ -1102,7 +1255,11 @@ class SpookOverlay(Gtk.Application):
         titulo.add_css_class("spook-section-title")
         box.append(titulo)
 
-        colunas = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        # no painel (460 px) os dois cards ficam um embaixo do outro
+        colunas = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL if PANEL_MODE else Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+        )
         android_card = self._rich_card(
             "ANDROID",
             self.android_online_label,
@@ -1131,15 +1288,32 @@ class SpookOverlay(Gtk.Application):
             acento_css="spook-card-arch",
         )
         arch_card.set_hexpand(True)
+        umbrel_card = self._rich_card(
+            "UMBREL",
+            self.umbrel_status_label,
+            [
+                ("ram", "RAM", self.umbrel_ram_label),
+                ("disk", "Disk", self.umbrel_disk_label),
+                ("cpu", "CPU", self.umbrel_cpu_label),
+                ("temp", "CPU Temp", self.umbrel_temp_label),
+                ("load", "Load", self.umbrel_load_label),
+            ],
+            acento_css="spook-card-arch",
+        )
+        umbrel_card.set_hexpand(True)
         colunas.append(android_card)
         colunas.append(arch_card)
+        colunas.append(umbrel_card)
         box.append(colunas)
         box.append(self._card_oracle_relay())
+        box.append(self._card_ips())
         box.append(self._card_local())
+        GLib.timeout_add_seconds(10, self._refrescar_umbrel)
+        self._bg(self._atualizar_umbrel)
         return self._scroll(box)
 
     def _card_oracle_relay(self):
-        """Card de status do Spook Server (Oracle Relay), igual ao card do app."""
+        """Card de status do Spook Server (hub primario = Umbrel, reserva = Oracle)."""
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.add_css_class("spook-card")
         card.add_css_class("spook-card-arch")
@@ -1155,14 +1329,16 @@ class SpookOverlay(Gtk.Application):
         hdr.append(titulo)
         card.append(hdr)
 
-        self.relay_hub_label = Gtk.Label(label="Oracle (100.70.88.101:5000)", xalign=0)
+        self.relay_hub_label = Gtk.Label(label=f"Umbrel ({IP_UMBREL}:5000)", xalign=0)
+        self.relay_reserva_label = Gtk.Label(label=f"Oracle ({IP_ORACLE}:5000)", xalign=0)
         self.relay_status_label = Gtk.Label(label="Checking...", xalign=0)
         self.relay_reports_label = Gtk.Label(label="—", xalign=0)
         self.relay_media_label = Gtk.Label(label="—", xalign=0)
 
         grade = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for chave, nome, lbl_valor in (
-            ("server", "Server", self.relay_hub_label),
+            ("server", "Primary", self.relay_hub_label),
+            ("reserve", "Reserve", self.relay_reserva_label),
             ("status", "Status", self.relay_status_label),
             ("report", "Reports", self.relay_reports_label),
             ("media", "Media", self.relay_media_label),
@@ -1170,6 +1346,7 @@ class SpookOverlay(Gtk.Application):
             grade.append(self._linha_metrica("server", chave, nome, lbl_valor))
         card.append(grade)
         self._set_prog("server-server", 1.0, "spook-prog-ok")
+        self._set_prog("server-reserve", 1.0, "spook-prog-ok")
         self._set_prog("server-status", 0.0, "spook-prog-err")
         self._set_prog("server-report", 0.0, "spook-prog-warn")
         self._set_prog("server-media", 0.0, "spook-prog-ok")
@@ -2874,6 +3051,108 @@ class SpookOverlay(Gtk.Application):
             return
         executar(["xdg-open", f"https://www.google.com/maps?q={lat},{lon}"])
 
+    def _card_ips(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("spook-card")
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ic = self._icone_metric("hub")
+        ic.add_css_class("spook-msi-arch")
+        hdr.append(ic)
+        titulo = Gtk.Label(label="TAILSCALE IPS", xalign=0)
+        titulo.add_css_class("spook-card-title")
+        titulo.set_hexpand(True)
+        hdr.append(titulo)
+        self._btn_toggle_ips = Gtk.Button(label="SHOW")
+        self._btn_toggle_ips.add_css_class("spook-btn")
+        self._btn_toggle_ips.connect("clicked", self._toggle_ips)
+        hdr.append(self._btn_toggle_ips)
+        card.append(hdr)
+
+        grade = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._ip_value_labels = {}
+        for nome, ip in (("Arch", IP_ARCH), ("Umbrel", IP_UMBREL), ("Oracle (reserve)", IP_ORACLE), ("Poco X7", IP_POCO)):
+            linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            k = Gtk.Label(label=nome, xalign=0)
+            k.add_css_class("spook-metric-key")
+            k.set_size_request(140, -1)
+            linha.append(k)
+            v = Gtk.Label(label="•••.•••.••.••", xalign=0)
+            v.add_css_class("spook-metric-val")
+            v.set_hexpand(True)
+            v.set_selectable(False)
+            linha.append(v)
+            btn = Gtk.Button(label="COPY")
+            btn.add_css_class("spook-btn")
+            btn.connect("clicked", lambda _b, n=nome, val=ip: self._copiar_ip(n, val))
+            linha.append(btn)
+            grade.append(linha)
+            self._ip_value_labels[nome] = (v, ip)
+        card.append(grade)
+        return card
+
+    def _toggle_ips(self, *_):
+        self._ips_visiveis = not self._ips_visiveis
+        self._btn_toggle_ips.set_label("HIDE" if self._ips_visiveis else "SHOW")
+        for nome, (lbl, ip) in self._ip_value_labels.items():
+            lbl.set_text(ip if self._ips_visiveis else "•••.•••.••.••")
+
+    def _copiar_ip(self, nome, ip):
+        try:
+            display = Gdk.Display.get_default()
+            if display:
+                display.get_clipboard().set(ip)
+        except Exception:
+            pass
+
+    def _refrescar_umbrel(self):
+        self._bg(self._atualizar_umbrel)
+        return True
+
+    def _atualizar_umbrel(self):
+        def _fazer():
+            try:
+                tok = None
+                tf = Path.home() / ".pentestlink" / "token_sessao.txt"
+                if tf.exists():
+                    tok = tf.read_text().strip() or None
+                req = urllib.request.Request(f"{UMBREL_URL}/metrics")
+                if tok:
+                    req.add_header("Authorization", f"Bearer {tok}")
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
+                    data = json.loads(r.read().decode())
+                if not data.get("ok"):
+                    raise RuntimeError("not ok")
+                ram_pct = float(data.get("ram_percent", 0) or 0)
+                ram_u = int(data.get("ram_used_mb", 0) or 0)
+                ram_t = int(data.get("ram_total_mb", 0) or 0)
+                disk_pct = float(data.get("disk_percent", 0) or 0)
+                disk_u = float(data.get("disk_used_gb", 0) or 0)
+                disk_t = float(data.get("disk_total_gb", 0) or 0)
+                cpu = float(data.get("cpu_percent", 0) or 0)
+                temp = data.get("temp_c")
+                load1 = float(data.get("load_1m", 0) or 0)
+                GLib.idle_add(lambda: self.umbrel_status_label.set_text("ONLINE"))
+                GLib.idle_add(lambda: self.umbrel_ram_label.set_text(f"{ram_pct:.0f}% ({ram_u}/{ram_t} MB)"))
+                GLib.idle_add(lambda: self.umbrel_disk_label.set_text(f"{disk_pct:.1f}% ({disk_u:.1f}/{disk_t:.1f} GB)"))
+                GLib.idle_add(lambda: self.umbrel_cpu_label.set_text(f"{cpu:.1f}%"))
+                GLib.idle_add(lambda: self.umbrel_temp_label.set_text(f"{float(temp):.1f}°C" if temp is not None else "N/A"))
+                GLib.idle_add(lambda: self.umbrel_load_label.set_text(f"{load1:.2f}"))
+                GLib.idle_add(lambda: self._set_prog("umbrel-ram", ram_pct/100, "spook-prog-ok"))
+                GLib.idle_add(lambda: self._set_prog("umbrel-disk", disk_pct/100, "spook-prog-warn" if disk_pct > 85 else "spook-prog-ok"))
+                GLib.idle_add(lambda: self._set_prog("umbrel-cpu", cpu/100, "spook-prog-warn" if cpu > 80 else "spook-prog-ok"))
+                GLib.idle_add(lambda: self._set_prog("umbrel-temp", (float(temp or 0)/100), "spook-prog-ok"))
+                GLib.idle_add(lambda: self._set_prog("umbrel-load", min(load1/4, 1.0), "spook-prog-ok"))
+            except Exception:
+                GLib.idle_add(lambda: self.umbrel_status_label.set_text("OFFLINE"))
+                for name in ("umbrel_ram_label","umbrel_disk_label","umbrel_cpu_label","umbrel_temp_label","umbrel_load_label"):
+                    GLib.idle_add(lambda n=name: getattr(self, n).set_text("—"))
+                for k in ("umbrel-ram","umbrel-disk","umbrel-cpu","umbrel-temp","umbrel-load"):
+                    GLib.idle_add(lambda kk=k: self._set_prog(kk, 0.0, "spook-prog-err"))
+        self._bg(_fazer)
+
     def _card_local(self):
         caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         caixa.add_css_class("spook-rich-card")
@@ -2898,11 +3177,7 @@ class SpookOverlay(Gtk.Application):
         self.home_cel_label.set_hexpand(True)
         row_cel.append(self.home_cel_label)
         caixa.append(row_cel)
-        botoes = Gtk.Box(spacing=6)
-        botoes.append(self.home_map_arch)
-        botoes.append(self.home_map_cel)
-        botoes.append(self.home_map_refresh)
-        caixa.append(botoes)
+        caixa.append(self._fluxo([self.home_map_arch, self.home_map_cel, self.home_map_refresh], 3))
         return caixa
 
     def _update_local_arch(self):
@@ -2916,6 +3191,17 @@ class SpookOverlay(Gtk.Application):
     # ── REFRESH ──
 
     def _atualizar(self):
+        if PANEL_MODE:
+            # o atalho cria este flag antes de subir o servico; mostra ao acordar
+            _flag = Path("/tmp/spook-panel-show")
+            if _flag.exists():
+                try:
+                    _flag.unlink()
+                except OSError:
+                    pass
+                if self.janela is not None and not self.janela.get_visible():
+                    self._mostrar_ao_pronto = False
+                    self.janela.present()
         bat, bat_status, ram_pct, ram_used, ram_total, load, cpu_temp, cpu_pct, disk_pct, disk_used, disk_total = metricas_arch()
         bat_color = "spook-ok" if int(bat) >= 20 else "spook-warn" if int(bat) >= 10 else "spook-err"
         def _esc(s):
