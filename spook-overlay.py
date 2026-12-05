@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import signal
+import ssl
 import subprocess
 import threading
 import time
@@ -248,10 +249,33 @@ progressbar.spook-prog-warn > trough > progress { background: #FF7A45; }
 progressbar.spook-prog-err > trough > progress { background: #FF5C6C; }
 progressbar.spook-prog-pink > trough > progress { background: #FF4D9A; }
 .spook-note { font-size: 11px; color: #B8B4C8; }
+
+/* ============================ PAD / NOTE EDITOR ============================ */
+.pad-titulo { background: #0B0A12; color: #F4F1FF; border: 1px solid #3A3648; border-radius: 10px; padding: 10px 14px; font-size: 16px; font-weight: 600; font-family: "JetBrains Mono", monospace; }
+.pad-titulo:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(255, 77, 154, 0.15); }
+.pad-texto { background: #0B0A12; color: #E7E3F5; border: 1px solid #2A2736; border-radius: 12px; padding: 16px; font-size: 13px; font-family: "JetBrains Mono", monospace; line-height: 1.6; }
+.pad-texto:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(255, 77, 154, 0.15); }
+.pad-bar-0 { background: #FF4D9A; }
+.pad-bar-1 { background: #5CE1E6; }
+.pad-bar-2 { background: #FFC400; }
+.pad-bar-3 { background: #FF7A45; }
+.pad-bar-4 { background: #B44AFF; }
+.pad-bar-5 { background: #9CFF57; }
+.pad-ed-titulo { font-size: 11px; font-weight: 700; color: #5CE1E6; letter-spacing: 0.5px; }
+.pad-meta { font-size: 10px; font-weight: 700; color: #8A8F98; font-family: "JetBrains Mono", monospace; }
+.pad-note-item { background: #16141F; border: 1px solid #2A2736; border-radius: 10px; padding: 12px 16px; margin: 4px 0; }
+.pad-note-title { font-size: 13px; font-weight: 600; color: #F4F1FF; }
+.pad-note-preview { font-size: 11px; color: #B8B4C8; font-family: "JetBrains Mono", monospace; }
+.pad-checkbox { font-size: 14px; color: #FF4D9A; margin-right: 8px; }
+.pad-checkbox-checked { color: #5CE1E6; }
 .spook-loc { font-size: 13px; color: #F4F1FF; }
 .spook-ok { color: #5CE1E6; }
 .spook-warn { color: #FF7A45; }
 .spook-err { color: #FF5C6C; }
+.spook-ip-arch { color: #9CFF57; }
+.spook-ip-umbrel { color: #5CE1E6; }
+.spook-ip-oracle { color: #8A8F98; }
+.spook-ip-poco { color: #FF4D9A; }
 /* BorderStroke 2.dp do Card do app Android */
 .spook-card-android { border: 2px solid #FF4D9A; }
 .spook-card-arch { border: 2px solid #5CE1E6; }
@@ -704,6 +728,7 @@ class SpookOverlay(Gtk.Application):
         self.android_temp_label = Gtk.Label(xalign=0)
         self.android_load_label = Gtk.Label(xalign=0)
         self.umbrel_status_label = Gtk.Label(xalign=0)
+        self.umbrel_bat_label = Gtk.Label(xalign=0)
         self.umbrel_ram_label = Gtk.Label(xalign=0)
         self.umbrel_disk_label = Gtk.Label(xalign=0)
         self.umbrel_cpu_label = Gtk.Label(xalign=0)
@@ -1292,6 +1317,7 @@ class SpookOverlay(Gtk.Application):
             "UMBREL",
             self.umbrel_status_label,
             [
+                ("bat", "Battery", self.umbrel_bat_label),
                 ("ram", "RAM", self.umbrel_ram_label),
                 ("disk", "Disk", self.umbrel_disk_label),
                 ("cpu", "CPU", self.umbrel_cpu_label),
@@ -1316,6 +1342,7 @@ class SpookOverlay(Gtk.Application):
         """Card de status do Spook Server (hub primario = Umbrel, reserva = Oracle)."""
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.add_css_class("spook-card")
+        card.add_css_class("spook-rich-card")
         card.add_css_class("spook-card-arch")
 
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1329,24 +1356,19 @@ class SpookOverlay(Gtk.Application):
         hdr.append(titulo)
         card.append(hdr)
 
-        self.relay_hub_label = Gtk.Label(label=f"Umbrel ({IP_UMBREL}:5000)", xalign=0)
-        self.relay_reserva_label = Gtk.Label(label=f"Oracle ({IP_ORACLE}:5000)", xalign=0)
-        self.relay_status_label = Gtk.Label(label="Checking...", xalign=0)
+        self.relay_status_label = Gtk.Label(label="CHECKING…", xalign=0)
+        self.relay_status_label.add_css_class("spook-status")
         self.relay_reports_label = Gtk.Label(label="—", xalign=0)
         self.relay_media_label = Gtk.Label(label="—", xalign=0)
 
         grade = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for chave, nome, lbl_valor in (
-            ("server", "Primary", self.relay_hub_label),
-            ("reserve", "Reserve", self.relay_reserva_label),
             ("status", "Status", self.relay_status_label),
             ("report", "Reports", self.relay_reports_label),
             ("media", "Media", self.relay_media_label),
         ):
             grade.append(self._linha_metrica("server", chave, nome, lbl_valor))
         card.append(grade)
-        self._set_prog("server-server", 1.0, "spook-prog-ok")
-        self._set_prog("server-reserve", 1.0, "spook-prog-ok")
         self._set_prog("server-status", 0.0, "spook-prog-err")
         self._set_prog("server-report", 0.0, "spook-prog-warn")
         self._set_prog("server-media", 0.0, "spook-prog-ok")
@@ -1389,14 +1411,22 @@ class SpookOverlay(Gtk.Application):
                             break
                 except Exception:
                     pass
-                texto = "Online"
+                texto = "ONLINE"
                 if android_online:
                     texto += " · Android"
-                GLib.idle_add(lambda t=texto: self.relay_status_label.set_text(t))
+                def _ok():
+                    self.relay_status_label.set_text(texto)
+                    self.relay_status_label.remove_css_class("spook-err")
+                    self.relay_status_label.add_css_class("spook-ok")
+                GLib.idle_add(_ok)
                 GLib.idle_add(lambda: self._set_prog("server-status", 1.0, "spook-prog-ok"))
                 GLib.idle_add(lambda: self._atualizar_status(android_online))
             except Exception:
-                GLib.idle_add(lambda: self.relay_status_label.set_text("Offline"))
+                def _err():
+                    self.relay_status_label.set_text("OFFLINE")
+                    self.relay_status_label.remove_css_class("spook-ok")
+                    self.relay_status_label.add_css_class("spook-err")
+                GLib.idle_add(_err)
                 GLib.idle_add(lambda: self._set_prog("server-status", 0.0, "spook-prog-err"))
         self._bg(_fazer)
         return True
@@ -2708,6 +2738,23 @@ class SpookOverlay(Gtk.Application):
                     self._finance_cache.pop(fid, None)
                 _aplicar_finance_cache()
 
+            # ── PAD: socket = sync instantaneo entre celular e overlay ──
+            @self.sio.on("pad_lista")
+            def on_pad_lista(d):
+                self.pad_mgr.aplicar_lista((d or {}).get("notas", []))
+
+            @self.sio.on("pad_atualizada")
+            def on_pad_atualizada(nota):
+                if isinstance(nota, dict) and nota.get("id"):
+                    self.pad_mgr.aplicar_remoto(nota)
+                    GLib.idle_add(self.pad_mgr._pos_sync)
+
+            @self.sio.on("pad_apagada")
+            def on_pad_apagada(d):
+                nid = (d or {}).get("id")
+                if nid:
+                    self.pad_mgr.marcar_removida(nid, (d or {}).get("removido_em", 0))
+
             # IA namespace handler (for _ia_enviar responses)
             @self.sio.on("chat_ia_resposta", namespace="/ia")
             def on_chat_ia_resposta(dados):
@@ -2802,6 +2849,7 @@ class SpookOverlay(Gtk.Application):
             self.sio.emit("chat_listar", {})
             self.sio.emit("task_listar", {})
             self.sio.emit("finance_listar", {})
+            self.sio.emit("pad_listar", {})
         except Exception as e:
             print(f"_puxar_lists error: {e}", flush=True)
 
@@ -3054,6 +3102,7 @@ class SpookOverlay(Gtk.Application):
     def _card_ips(self):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card.add_css_class("spook-card")
+        card.add_css_class("spook-card-arch")
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         ic = self._icone_metric("hub")
         ic.add_css_class("spook-msi-arch")
@@ -3062,7 +3111,9 @@ class SpookOverlay(Gtk.Application):
         titulo.add_css_class("spook-card-title")
         titulo.set_hexpand(True)
         hdr.append(titulo)
-        self._btn_toggle_ips = Gtk.Button(label="SHOW")
+        self._btn_toggle_ips = Gtk.Button()
+        self._btn_toggle_ips.set_child(Gtk.Image.new_from_icon_name("view-reveal-symbolic"))
+        self._btn_toggle_ips.set_tooltip_text("Show IPs")
         self._btn_toggle_ips.add_css_class("spook-btn")
         self._btn_toggle_ips.connect("clicked", self._toggle_ips)
         hdr.append(self._btn_toggle_ips)
@@ -3070,10 +3121,16 @@ class SpookOverlay(Gtk.Application):
 
         grade = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._ip_value_labels = {}
-        for nome, ip in (("Arch", IP_ARCH), ("Umbrel", IP_UMBREL), ("Oracle (reserve)", IP_ORACLE), ("Poco X7", IP_POCO)):
+        for nome, ip, cor_css in (
+            ("Arch", IP_ARCH, "spook-ip-arch"),
+            ("Umbrel", IP_UMBREL, "spook-ip-umbrel"),
+            ("Oracle (reserve)", IP_ORACLE, "spook-ip-oracle"),
+            ("Poco X7", IP_POCO, "spook-ip-poco"),
+        ):
             linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             k = Gtk.Label(label=nome, xalign=0)
             k.add_css_class("spook-metric-key")
+            k.add_css_class(cor_css)
             k.set_size_request(140, -1)
             linha.append(k)
             v = Gtk.Label(label="•••.•••.••.••", xalign=0)
@@ -3081,7 +3138,9 @@ class SpookOverlay(Gtk.Application):
             v.set_hexpand(True)
             v.set_selectable(False)
             linha.append(v)
-            btn = Gtk.Button(label="COPY")
+            btn = Gtk.Button()
+            btn.set_child(Gtk.Image.new_from_icon_name("edit-copy-symbolic"))
+            btn.set_tooltip_text(f"Copy {nome} IP")
             btn.add_css_class("spook-btn")
             btn.connect("clicked", lambda _b, n=nome, val=ip: self._copiar_ip(n, val))
             linha.append(btn)
@@ -3092,7 +3151,9 @@ class SpookOverlay(Gtk.Application):
 
     def _toggle_ips(self, *_):
         self._ips_visiveis = not self._ips_visiveis
-        self._btn_toggle_ips.set_label("HIDE" if self._ips_visiveis else "SHOW")
+        icone = "view-conceal-symbolic" if self._ips_visiveis else "view-reveal-symbolic"
+        self._btn_toggle_ips.set_child(Gtk.Image.new_from_icon_name(icone))
+        self._btn_toggle_ips.set_tooltip_text("Hide IPs" if self._ips_visiveis else "Show IPs")
         for nome, (lbl, ip) in self._ip_value_labels.items():
             lbl.set_text(ip if self._ips_visiveis else "•••.•••.••.••")
 
@@ -3134,7 +3195,11 @@ class SpookOverlay(Gtk.Application):
                 cpu = float(data.get("cpu_percent", 0) or 0)
                 temp = data.get("temp_c")
                 load1 = float(data.get("load_1m", 0) or 0)
+                if getattr(self, "_umbrel_estado", "") != "online":
+                    self._umbrel_estado = "online"
+                    print(f"[OVERLAY] umbrel online: cpu={cpu:.1f}% ram={ram_pct:.0f}%", flush=True)
                 GLib.idle_add(lambda: self.umbrel_status_label.set_text("ONLINE"))
+                GLib.idle_add(lambda: self.umbrel_bat_label.set_text("100% (AC power)"))
                 GLib.idle_add(lambda: self.umbrel_ram_label.set_text(f"{ram_pct:.0f}% ({ram_u}/{ram_t} MB)"))
                 GLib.idle_add(lambda: self.umbrel_disk_label.set_text(f"{disk_pct:.1f}% ({disk_u:.1f}/{disk_t:.1f} GB)"))
                 GLib.idle_add(lambda: self.umbrel_cpu_label.set_text(f"{cpu:.1f}%"))
@@ -3145,8 +3210,12 @@ class SpookOverlay(Gtk.Application):
                 GLib.idle_add(lambda: self._set_prog("umbrel-cpu", cpu/100, "spook-prog-warn" if cpu > 80 else "spook-prog-ok"))
                 GLib.idle_add(lambda: self._set_prog("umbrel-temp", (float(temp or 0)/100), "spook-prog-ok"))
                 GLib.idle_add(lambda: self._set_prog("umbrel-load", min(load1/4, 1.0), "spook-prog-ok"))
-            except Exception:
+            except Exception as e:
+                if getattr(self, "_umbrel_estado", "") != "offline":
+                    self._umbrel_estado = "offline"
+                    print(f"[OVERLAY] umbrel /metrics falhou: {e}", flush=True)
                 GLib.idle_add(lambda: self.umbrel_status_label.set_text("OFFLINE"))
+                GLib.idle_add(lambda: self.umbrel_bat_label.set_text("—"))
                 for name in ("umbrel_ram_label","umbrel_disk_label","umbrel_cpu_label","umbrel_temp_label","umbrel_load_label"):
                     GLib.idle_add(lambda n=name: getattr(self, n).set_text("—"))
                 for k in ("umbrel-ram","umbrel-disk","umbrel-cpu","umbrel-temp","umbrel-load"):
