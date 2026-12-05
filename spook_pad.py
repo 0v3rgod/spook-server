@@ -3039,6 +3039,22 @@ class SpookPadManager:
                 self.lista_box.append(self._card_nota(n))
         self._pintar_status("")
 
+    def _previa_markup(self, texto):
+        """Preview da lista de notas: checkbox vira ☑/☐ colorido (Pango)."""
+        partes = []
+        for linha in (texto or "").splitlines():
+            t = linha.strip()
+            if not t:
+                continue
+            if t.startswith("#"):
+                t = t.lstrip("#").strip()
+            partes.append(t)
+        bruto = GLib.markup_escape_text(" ".join(partes)[:220])
+        bruto = bruto.replace("- [x]", '<span foreground="#5CE1E6" weight="bold">☑</span>')
+        bruto = bruto.replace("- [X]", '<span foreground="#5CE1E6" weight="bold">☑</span>')
+        bruto = bruto.replace("- [ ]", '<span foreground="#FF4D9A" weight="bold">☐</span>')
+        return bruto
+
     def _card_nota(self, n):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         card.add_css_class("pad-card")
@@ -3057,11 +3073,10 @@ class SpookPadManager:
             topo.append(chip)
         card.append(topo)
 
-        previa = " ".join(
-            linha.strip() for linha in (n.get("texto") or "").splitlines() if linha.strip()
-        )[:220]
+        previa = self._previa_markup(n.get("texto") or "")
         if previa:
-            lbl = Gtk.Label(label=previa, xalign=0)
+            lbl = Gtk.Label(xalign=0)
+            lbl.set_markup(previa)
             lbl.add_css_class("pad-previa")
             lbl.set_ellipsize(Pango.EllipsizeMode.END)
             lbl.set_lines(2)
