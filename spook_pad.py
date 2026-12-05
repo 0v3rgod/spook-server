@@ -3240,11 +3240,17 @@ class SpookPadManager:
         buf = textview.get_buffer()
         x, y = int(x), int(y)
         try:
-            iter_at = textview.get_iter_at_location(x, y)
+            # PyGObject devolve (ok, TextIter), nao so' o iter
+            ok, iter_at = textview.get_iter_at_location(x, y)
         except Exception:
             return False
+        if not ok:
+            return False
         linha = iter_at.get_line()
-        line_start = buf.get_iter_at_line(linha)
+        # gtk_text_buffer_get_iter_at_line devolve gboolean + out param -> tupla
+        ok, line_start = buf.get_iter_at_line(linha)
+        if not ok:
+            return False
         line_end = line_start.copy()
         line_end.forward_to_line_end()
         line_text = buf.get_text(line_start, line_end, False)
@@ -3257,7 +3263,9 @@ class SpookPadManager:
         if not (lead <= off <= lead + 5):
             return False
         marcado = marker != "- [ ]"
-        alvo = buf.get_iter_at_line_offset(linha, lead + 3)
+        ok, alvo = buf.get_iter_at_line_offset(linha, lead + 3)
+        if not ok:
+            return False
         fim = alvo.copy()
         fim.forward_char()
         self._buffer_guard = True
