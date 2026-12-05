@@ -1331,9 +1331,22 @@ class SpookOverlay(Gtk.Application):
         colunas.append(arch_card)
         colunas.append(umbrel_card)
         box.append(colunas)
-        box.append(self._card_oracle_relay())
-        box.append(self._card_ips())
+
+        # SERVER + IPS lado a lado: empilhados o home passa da altura da
+        # janela e o card LOCATION fica cortado no rodape
+        linha_infra = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL if PANEL_MODE else Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+        )
+        card_server = self._card_oracle_relay()
+        card_ips = self._card_ips()
+        card_server.set_hexpand(True)
+        card_ips.set_hexpand(True)
+        linha_infra.append(card_server)
+        linha_infra.append(card_ips)
+        box.append(linha_infra)
         box.append(self._card_local())
+        box.set_margin_bottom(8)
         GLib.timeout_add_seconds(10, self._refrescar_umbrel)
         self._bg(self._atualizar_umbrel)
         return self._scroll(box)
