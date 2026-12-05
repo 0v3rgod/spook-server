@@ -28,8 +28,9 @@ import requests
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from spook_horas import SpookHorasManager
 
@@ -606,6 +607,7 @@ class SpookPadManager:
         self.ed_sujo = False
         self._ed_timer = None
         self._buffer_guard = False
+        self._cb_tag_cache = None
 
         self._carregar()
 
@@ -615,8 +617,12 @@ class SpookPadManager:
             if NOTAS_FILE.exists():
                 d = json.loads(NOTAS_FILE.read_text(encoding="utf-8"))
                 for n in d.get("notas", []):
-                    if n.get("id"):
-                        self.notas[n["id"]] = n
+                    if not n.get("id"):
+                        continue
+                    # cache antigo usava "title"; o relay/app usam "titulo"
+                    if "titulo" not in n and "title" in n:
+                        n["titulo"] = n.get("title") or ""
+                    self.notas[n["id"]] = n
         except Exception:
             self.notas = {}
 
@@ -637,7 +643,7 @@ class SpookPadManager:
         t = _agora()
         return {
             "id": nid,
-            "title": (titulo or "").strip() or "untitled",
+            "titulo": (titulo or "").strip() or "untitled",
             "texto": texto or "",
             "hash": _hash(texto or ""),
             "em": t,
@@ -667,7 +673,7 @@ class SpookPadManager:
                 return None
             h = _hash(texto)
             tit = (titulo or "").strip() or "untitled"
-            if h == atual.get("hash") and tit == atual.get("title"):
+            if h == atual.get("hash") and tit == atual.get("titulo"):
                 return atual
             atual.update(
                 titulo=tit, texto=texto or "", hash=h, em=_agora(),
@@ -692,7 +698,7 @@ class SpookPadManager:
             if local is None:
                 local = {"id": nid, "historico": []}
                 self.notas[nid] = local
-            for campo in ("title", "texto", "hash", "em", "device", "criado_em",
+            for campo in ("titulo", "texto", "hash", "em", "device", "criado_em",
                           "versao", "removido", "removido_em", "n_versoes"):
                 if campo in remoto:
                     local[campo] = remoto[campo]
@@ -706,9 +712,13 @@ class SpookPadManager:
 
     def aplicar_remoto(self, remoto):
         """Porte do PadStore.aplicarRemoto(): pode deixar a nota `pendente`."""
+        remoto = dict(remoto or {})
         nid = remoto.get("id")
         if not nid:
             return None
+        # o relay manda "titulo"; cache/versoes antigas usavam "title"
+        if "titulo" not in remoto and "title" in remoto:
+            remoto["titulo"] = remoto.get("title") or ""
         with self._lock:
             local = self.notas.get(nid)
             rem_hash = remoto.get("hash", "")
@@ -751,7 +761,7 @@ class SpookPadManager:
 
             if not local.get("pendente"):
                 local.update(
-                    titulo=remoto.get("title", local.get("title")),
+                    titulo=remoto.get("titulo") or local.get("titulo") or "",
                     texto=remoto.get("texto", ""),
                     hash=rem_hash,
                     em=_int(remoto.get("em"), local.get("em", 0)),
@@ -779,20 +789,40 @@ class SpookPadManager:
                 versao=max(_int(local.get("versao"), 1), _int(remoto.get("versao"), 1)),
                 pendente=True,
             )
-            if fundido != local.get("texto") and local.get("title") == "untitled":
-                local["title"] = remoto.get("title") or local.get("title")
+            if fundido != local.get("texto") and (local.get("titulo") or "untitled") == "untitled":
+                local["titulo"] = remoto.get("titulo") or local.get("titulo")
             self._gravar()
 
             if brigou and remoto.get("texto") and remoto.get("texto") != fundido:
                 copia = self._nota_vazia(
                     str(uuid.uuid4()),
-                    f'{local.get("title")} (Conflicted copy '
+                    f'{local.get("titulo")} (Conflicted copy '
                     f'{remoto.get("device") or DEVICE_ID} {carimbo_conflito()})',
                     remoto.get("texto", ""),
                 )
                 self.notas[copia["id"]] = copia
                 self._gravar()
             return local
+
+    def aplicar_lista(self, notas):
+        """Aplica um `pad_lista` inteiro vindo do socket."""
+        for n in notas or []:
+            try:
+                if isinstance(n, dict) and n.get("id"):
+                    self.aplicar_remoto(n)
+            except Exception:
+                continue
+        GLib.idle_add(self._pos_sync)
+
+    def marcar_removida(self, nid, removido_em=0):
+        """`pad_apagada` do relay: lapide local (sem apagar o arquivo)."""
+        with self._lock:
+            n = self.notas.get(nid)
+            if not n:
+                return
+            n.update(removido=True, removido_em=removido_em or _agora(), pendente=False)
+            self._gravar()
+        GLib.idle_add(self._pos_sync)
 
     # ---------------------------------------------------------------- rede
     def _http(self, metodo, rota, corpo=None, timeout=8):
@@ -856,7 +886,7 @@ class SpookPadManager:
             if not n:
                 return
             corpo = {
-                "title": n.get("title", ""),
+                "titulo": n.get("titulo", n.get("title", "")),
                 "texto": n.get("texto", ""),
                 "em": _int(n.get("em"), _agora()),
                 "base_hash": n.get("base_hash", ""),
@@ -884,7 +914,7 @@ class SpookPadManager:
                 if brigou and remoto.get("texto") and remoto.get("texto") != fundido:
                     copia = self._nota_vazia(
                         str(uuid.uuid4()),
-                        f'{local.get("title")} (Conflicted copy '
+                        f'{local.get("titulo")} (Conflicted copy '
                         f'{remoto.get("device") or DEVICE_ID} {carimbo_conflito()})',
                         remoto.get("texto", ""),
                     )
@@ -2983,7 +3013,7 @@ class SpookPadManager:
             f = self._filtro
             notas = [
                 n for n in notas
-                if f in (n.get("title") or "").lower() or f in (n.get("texto") or "").lower()
+                if f in (n.get("titulo") or n.get("title") or "").lower() or f in (n.get("texto") or "").lower()
             ]
         notas.sort(key=lambda n: (_int(n.get("em")), _int(n.get("versao"))), reverse=True)
         return notas
@@ -3015,7 +3045,7 @@ class SpookPadManager:
         card.add_css_class(f"pad-cor-{cor_da_nota(n.get('id', ''))}")
 
         topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        titulo = Gtk.Label(label=(n.get("title") or "untitled")[:120], xalign=0)
+        titulo = Gtk.Label(label=(n.get("titulo") or n.get("title") or "untitled")[:120], xalign=0)
         titulo.add_css_class("pad-titulo-card")
         titulo.set_ellipsize(Pango.EllipsizeMode.END)
         titulo.set_hexpand(True)
@@ -3132,6 +3162,11 @@ class SpookPadManager:
         self.ed_texto.set_monospace(True)
         self.ed_texto.set_vexpand(True)
         self.ed_texto.get_buffer().connect("changed", self._ao_digitar)
+        # Click handler para checkboxes
+        click_ctrl = Gtk.GestureClick()
+        click_ctrl.set_button(Gdk.BUTTON_PRIMARY)
+        click_ctrl.connect("pressed", self._on_texto_click)
+        self.ed_texto.add_controller(click_ctrl)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -3151,9 +3186,89 @@ class SpookPadManager:
     def _set_texto_editor(self, texto):
         self._buffer_guard = True
         try:
-            self.ed_texto.get_buffer().set_text(texto or "")
+            buf = self.ed_texto.get_buffer()
+            buf.set_text(texto or "")
+            self._renderizar_checkboxes(buf)
         finally:
             self._buffer_guard = False
+
+    def _tags_checkbox(self, buf):
+        """Tags criadas UMA vez por buffer (create_tag a cada render vazava tags)."""
+        cache = getattr(self, "_cb_tag_cache", None)
+        if cache is None:
+            cache = {
+                "normal": buf.create_tag(None, family="JetBrains Mono", size=13*Pango.SCALE, foreground="#E7E3F5"),
+                "marker": buf.create_tag(None, family="JetBrains Mono", size=13*Pango.SCALE, foreground="#FF4D9A", weight=Pango.Weight.BOLD),
+                "done_marker": buf.create_tag(None, family="JetBrains Mono", size=13*Pango.SCALE, foreground="#5CE1E6", weight=Pango.Weight.BOLD),
+                "done": buf.create_tag(None, family="JetBrains Mono", size=13*Pango.SCALE, foreground="#7C8A99", strikethrough=True),
+            }
+            self._cb_tag_cache = cache
+        return cache
+
+    def _renderizar_checkboxes(self, buf):
+        """Estilo Obsidian: [ ] rosa clicavel; [x] ciano + linha riscada."""
+        tags = self._tags_checkbox(buf)
+        buf.remove_all_tags(buf.get_start_iter(), buf.get_end_iter())
+        texto = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        iter_start = buf.get_start_iter()
+        for linha in texto.split("\n"):
+            line_end = iter_start.copy()
+            line_end.forward_to_line_end()
+            lead = len(linha) - len(linha.lstrip())
+            trimmed = linha[lead:]
+            marker = trimmed[:5]
+            if marker in ("- [ ]", "- [x]", "- [X]"):
+                marker_start = iter_start.copy()
+                marker_start.forward_chars(lead)
+                marker_end = marker_start.copy()
+                marker_end.forward_chars(5)
+                if marker == "- [ ]":
+                    buf.apply_tag(tags["marker"], marker_start, marker_end)
+                    buf.apply_tag(tags["normal"], marker_end, line_end)
+                else:
+                    buf.apply_tag(tags["done_marker"], marker_start, marker_end)
+                    buf.apply_tag(tags["done"], marker_end, line_end)
+            else:
+                buf.apply_tag(tags["normal"], iter_start, line_end)
+            iter_start.forward_line()
+
+    def _on_texto_click(self, gesture, n_press, x, y):
+        """Clique SO no marcador '- [ ]' alterna (como no Obsidian)."""
+        if n_press != 1 or self.ed_texto is None:
+            return False
+        textview = self.ed_texto
+        buf = textview.get_buffer()
+        x, y = int(x), int(y)
+        try:
+            iter_at = textview.get_iter_at_location(x, y)
+        except Exception:
+            return False
+        linha = iter_at.get_line()
+        line_start = buf.get_iter_at_line(linha)
+        line_end = line_start.copy()
+        line_end.forward_to_line_end()
+        line_text = buf.get_text(line_start, line_end, False)
+        lead = len(line_text) - len(line_text.lstrip())
+        marker = line_text[lead:lead + 5]
+        if marker not in ("- [ ]", "- [x]", "- [X]"):
+            return False
+        off = iter_at.get_line_offset()
+        # so o quadradinho: do inicio do marcador ate' o ']' (5 chars)
+        if not (lead <= off <= lead + 5):
+            return False
+        marcado = marker != "- [ ]"
+        alvo = buf.get_iter_at_line_offset(linha, lead + 3)
+        fim = alvo.copy()
+        fim.forward_char()
+        self._buffer_guard = True
+        try:
+            buf.delete(alvo, fim)
+            buf.insert(alvo, " " if marcado else "x")
+        finally:
+            self._buffer_guard = False
+        self._renderizar_checkboxes(buf)
+        self._ao_digitar()
+        return True
 
     def _nova_nota(self):
         nota = self.criar_nota()
@@ -3166,7 +3281,7 @@ class SpookPadManager:
             if not n or n.get("removido"):
                 return
             self.ed_id = nid
-            titulo = n.get("title") or "untitled"
+            titulo = n.get("titulo") or n.get("title") or "untitled"
             texto = n.get("texto") or ""
         self._pintar_barra(nid)
         self._buffer_guard = True
@@ -3202,7 +3317,7 @@ class SpookPadManager:
                 # apagaram a nota no celular enquanto eu olhava: sai da tela
                 GLib.idle_add(lambda: (self._fechar_editor(), False)[1])
                 return
-            titulo, texto = n.get("title", ""), n.get("texto", "")
+            titulo, texto = (n.get("titulo") or n.get("title") or ""), n.get("texto", "")
             versao, em = _int(n.get("versao"), 1), _int(n.get("em"))
         if self.ed_titulo.get_text() != titulo:
             self._buffer_guard = True
