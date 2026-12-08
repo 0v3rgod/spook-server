@@ -4,7 +4,7 @@ python-socketio==5.10.0
 requests==2.32.3
 psutil==6.0.0
 pyperclip==1.9.0
-cryptography==42.0.8
+cryptography==50.0.0
 python-dotenv==1.0.1
 
 # agente ReAct (agent/)
