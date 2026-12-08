@@ -1,6 +1,6 @@
 # SPOOK Server (Arch Linux)
 
-Servidor Flask + Socket.IO que roda no notebook Arch do Taylor. Funções:
+Servidor Flask + Socket.IO que roda no notebook Arch. Funções:
 
 1. **Bridge IA** — executa tool-calls vindos do relay (scans nmap/nikto/gobuster, comandos sistema, info)
 2. **Comandos/Métricas/Terminal** — socket namespace padrão para o app/overlay
@@ -12,7 +12,7 @@ Servidor Flask + Socket.IO que roda no notebook Arch do Taylor. Funções:
 
 | Arquivo | Descrição |
 |---------|-----------|
-| `servidor.py` | Flask + Socket.IO principal (porta 5000, Tailscale `100.78.69.110`) |
+| `servidor.py` | Flask + Socket.IO principal (porta 5000, acessível pelo tailnet) |
 | `spook-overlay.py` | GTK4/Wayland overlay (systemd user `spook-overlay.service`) |
 | `hub_store.py` | Armazenamento local-first + sync rclone (chat, tasks, media, finance, pad, relatorios) |
 | `spook_pad.py` | Lógica do PAD (notas + tasks cross-device, merge 3 vias, calendário) |
@@ -37,8 +37,8 @@ SPOOK_DADOS=/tmp
 SPOOK_CHAT_DIR=spook_chat_local
 SPOOK_TASKS_DIR=spook_tasks_local
 SPOOK_MEDIA_DIR=/tmp/spook_media_local
-SPOOK_RELATORIOS_DIR=/home/taylor/pentestlink-servidor/relatorios
-SPOOK_CORS_ORIGINS=http://127.0.0.1:5000,http://100.78.69.110:5000
+SPOOK_RELATORIOS_DIR=/home/SEU_USUARIO/spook-server/relatorios
+SPOOK_CORS_ORIGINS=http://127.0.0.1:5000,http://IP_DO_TAILNET:5000
 ```
 
 ## Como rodar
@@ -51,7 +51,7 @@ pip install -r requirements.txt
 
 # Teste rápido
 python servidor.py
-# Health: curl http://100.78.69.110:5000/status  →  {"status":"online"}
+# Health: curl http://IP_DO_TAILNET:5000/status  →  {"status":"online"}
 ```
 
 ## Systemd (produção)
@@ -65,10 +65,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/taylor/pentestlink-servidor
+WorkingDirectory=/home/SEU_USUARIO/spook-server
 Environment=PYTHONUNBUFFERED=1
 Environment=XDG_RUNTIME_DIR=/run/user/1000
-ExecStart=/home/taylor/pentestlink-servidor/.venv/bin/python servidor.py
+ExecStart=/home/SEU_USUARIO/spook-server/.venv/bin/python servidor.py
 Restart=on-failure
 RestartSec=5
 
@@ -94,7 +94,7 @@ Type=simple
 Environment=GDK_BACKEND=wayland
 Environment=PYTHONUNBUFFERED=1
 Environment=XDG_RUNTIME_DIR=/run/user/1000
-ExecStart=/usr/bin/python3 /home/taylor/.local/bin/spook-overlay
+ExecStart=/usr/bin/python3 /home/SEU_USUARIO/.local/bin/spook-overlay
 Restart=on-failure
 RestartSec=10
 TimeoutStopSec=5
