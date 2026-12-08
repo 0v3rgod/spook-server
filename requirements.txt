@@ -11,4 +11,6 @@ python-dotenv==1.0.1
 openai==3.16.2
 pydantic==2.13.5
 tenacity==9.2.1
+# chromadb 1.5.9: sem versão corrigida para CVE-2026-45829/45830/45831/45833
+# (falhas do modo servidor HTTP; aqui só PersistentClient local). Issue #6.
 chromadb==1.5.9
