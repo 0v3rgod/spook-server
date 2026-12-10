@@ -4,7 +4,7 @@
 SPOOK // HORAS — registro de horas trabalhadas (Arch <-> Poco).
 
 Mesmo desenho do PAD/TASKS: um dia = um JSON no relay
-(`gdrive:SPOOK/horas/<YYYY-MM-DD>.json`, espelho em `data/horas/` na VM).
+(Hub local: Umbrel/Oracle `SPOOK_DADOS/horas/<YYYY-MM-DD>.json`).
 O cache local (`~/.cache/spook-horas/dias.json`) e' a fonte da verdade
 offline; o relay resolve conflito por LWW no campo `em` (epoch ms) e apagar
 vira lapide (`removido`).
@@ -33,16 +33,19 @@ from gi.repository import GLib, Gtk, Pango
 
 import relatorio_doc
 from relatorio_doc import D, _aplica_fonte, _pacote_pandoc, _par, _run
+import hub_router
 
 # ============================== CONFIG ==============================
 
-RELAY_URL = "http://192.0.2.10:5000"  # primario=Umbrel; reserva=Oracle 192.0.2.11
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-horas"
 DIAS_FILE = CACHE_DIR / "dias.json"
 EXPORT_DIR = Path.home() / "Downloads" / "SPOOK"
 
 DEVICE_ID = "arch-desktop"
+
+def _get_hub_url() -> str:
+    return hub_router.get_hub_url()
 
 TIPO_NORMAL = "normal"
 TIPO_FIM_SEMANA = "fim_semana"
@@ -507,7 +510,7 @@ def _docx_horas(resumo, destino: str) -> str:
                 z.writestr(nome, dados)
         return destino
 
-    # sem pandoc: pacote minimo (LibreOffice/Word abrem; o Drive pode recusar)
+    # sem pandoc: pacote minimo (LibreOffice/Word abrem; alguns leitores podem recusar)
     estilos = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -637,23 +640,33 @@ class SpookHorasManager:
 
     # ------------------------------------------------------------------ rede
     def _http(self, metodo, rota, corpo=None, timeout=10):
-        url = RELAY_URL.rstrip("/") + rota
-        headers = {"Authorization": "Bearer %s" % self.token}
-        try:
-            if metodo == "GET":
-                r = requests.get(url, headers=headers, timeout=timeout)
-            elif metodo == "POST":
-                r = requests.post(url, headers=headers, json=corpo or {},
-                                  timeout=timeout)
-            elif metodo == "DELETE":
-                r = requests.delete(url, headers=headers, timeout=timeout)
-            else:
+        # Duas tentativas: se o Umbrel cair, marca a falha, o HubRouter passa a
+        # apontar o Oracle e a segunda tentativa ja sai no reserva.
+        for tentativa in range(2):
+            url = _get_hub_url().rstrip("/") + rota
+            headers = {"Authorization": "Bearer %s" % self.token}
+            try:
+                if metodo == "GET":
+                    r = requests.get(url, headers=headers, timeout=timeout)
+                elif metodo == "POST":
+                    r = requests.post(url, headers=headers, json=corpo or {},
+                                      timeout=timeout)
+                elif metodo == "DELETE":
+                    r = requests.delete(url, headers=headers, timeout=timeout)
+                else:
+                    return None
+                if r.status_code != 200:
+                    if r.status_code >= 500 and tentativa == 0:
+                        hub_router.mark_hub_unhealthy()
+                        continue
+                    return None
+                return r.json()
+            except Exception:
+                if tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
                 return None
-            if r.status_code != 200:
-                return None
-            return r.json()
-        except Exception:
-            return None
+        return None
 
     def sincronizar(self, forcar=False):
         if self._sincronizando:

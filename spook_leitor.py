@@ -38,7 +38,11 @@ from gi.repository import Gtk, Gdk, GLib, Pango
 
 # ============================ CONFIG ============================
 
-ORACLE_RELAY_URL = "http://192.0.2.10:5000"  # primario=Umbrel (nome mantido por compat); reserva=Oracle 192.0.2.11
+import hub_router
+
+def _get_hub_url() -> str:
+    return hub_router.get_hub_url()
+
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-reader"
 POSICOES_FILE = CACHE_DIR / "positions.json"
@@ -47,8 +51,8 @@ LIVROS_FILE = CACHE_DIR / "books.json"  # Persisted book list on Arch
 # Local books folder (mirrors Android's SpookReader)
 SPOOK_READER_DIR = Path.home() / "SpookReader"
 
-# Only user-opened files are tracked (no Drive listing)
-# Files are added via "OPEN FILE" button or from Google Drive
+# Only user-opened files are tracked (no remote listing)
+# Files are added via "OPEN FILE" button or from Hub
 DEVICE_ID = "arch-desktop"
 
 
@@ -123,7 +127,9 @@ class SpookLeitorManager:
     def _iniciar_socketio(self):
         def _conectar():
             try:
-                self.sio = socketio.Client(reconnection=True, reconnection_attempts=0, reconnection_delay=3)
+                # Desabilita reconexao automatica: reconectamos manualmente via
+                # hub_router.set_failover_callback() para apontar para o hub ativo.
+                self.sio = socketio.Client(reconnection=False)
 
                 @self.sio.event
                 def connect():
@@ -171,11 +177,22 @@ class SpookLeitorManager:
                     if livro:
                         GLib.idle_add(lambda: self._aplicar_ficha(livro, abertura=False))
 
-                self.sio.connect(ORACLE_RELAY_URL, auth={"token": self.token}, wait_timeout=10)
+                self.sio.connect(_get_hub_url(), auth={"token": self.token}, wait_timeout=10)
             except Exception:
                 self.sio_conectado = False
 
         threading.Thread(target=_conectar, daemon=True).start()
+
+        # Registra callback de failover: reconecta ao novo hub ativo
+        def _on_failover(_is_reserve: bool):
+            try:
+                if self.sio and self.sio.connected:
+                    self.sio.disconnect()
+            except Exception:
+                pass
+            threading.Thread(target=_conectar, daemon=True).start()
+
+        hub_router.set_failover_callback(_on_failover)
 
     # ── PRATELEIRA / FICHAS ──
 
@@ -292,7 +309,7 @@ class SpookLeitorManager:
     # ── DOWNLOAD / UPLOAD ──
 
     def _agendar_downloads(self):
-        """Auto-download: toda ficha no Drive que nao existe aqui, baixa sozinha."""
+        """Auto-download: toda ficha na prateleira que nao existe aqui, baixa sozinha."""
         if not self.sio_conectado:
             return
         for ficha in list(self.livros_lista):
@@ -310,28 +327,50 @@ class SpookLeitorManager:
 
     def _http_atualizar(self, book_id: str, payload: Dict[str, Any]) -> bool:
         """Mesma semantica LWW do socket, mas por HTTP (socket da VM pode cair)."""
-        try:
-            import requests
-            r = requests.post(
-                f"{ORACLE_RELAY_URL}/livros/{book_id}",
-                headers={"Authorization": f"Bearer {self.token}"},
-                json=payload, timeout=(5, 20),
-            )
-            return bool(r.ok)
-        except Exception:
-            return False
+        for tentativa in range(2):
+            url = _get_hub_url().rstrip("/")
+            try:
+                import requests
+                r = requests.post(
+                    f"{url}/livros/{book_id}",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    json=payload, timeout=(5, 20),
+                )
+                if r.ok:
+                    return True
+                if r.status_code >= 500 and tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
+                return False
+            except Exception:
+                if tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
+                return False
+        return False
 
     def _http_apagar(self, book_id: str) -> bool:
-        try:
-            import requests
-            r = requests.delete(
-                f"{ORACLE_RELAY_URL}/livros/{book_id}",
-                headers={"Authorization": f"Bearer {self.token}"},
-                timeout=(5, 20),
-            )
-            return bool(r.ok)
-        except Exception:
-            return False
+        for tentativa in range(2):
+            url = _get_hub_url().rstrip("/")
+            try:
+                import requests
+                r = requests.delete(
+                    f"{url}/livros/{book_id}",
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    timeout=(5, 20),
+                )
+                if r.ok:
+                    return True
+                if r.status_code >= 500 and tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
+                return False
+            except Exception:
+                if tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
+                return False
+        return False
 
     def _baixar_livro(self, ficha: Dict[str, Any], abrir: bool = False):
         book_id = ficha.get("bookId") or ""
@@ -340,7 +379,7 @@ class SpookLeitorManager:
         try:
             GLib.idle_add(lambda: self._set_status_sync(f"⇣ Downloading {titulo}..."))
             import requests
-            url = f"{ORACLE_RELAY_URL}/livros/{book_id}/arquivo"
+            url = f"{_get_hub_url()}/livros/{book_id}/arquivo"
             destino = SPOOK_READER_DIR / f"{book_id}.{ext}"
             parcial = destino.with_suffix(destino.suffix + ".part")
             with requests.get(url, headers={"Authorization": f"Bearer {self.token}"},
@@ -370,7 +409,7 @@ class SpookLeitorManager:
             self._baixando.discard(book_id)
 
     def _publicar_livro(self, caminho: Path, titulo: str = ""):
-        """Sobe o arquivo pro relay/Drive (auto-upload ao importar).
+        """Sobe o arquivo pro Hub (auto-upload ao importar).
 
         Vai por HTTP de proposito: nao depende do socket da VM.
         """
@@ -383,7 +422,7 @@ class SpookLeitorManager:
                 mime = "application/pdf" if caminho.suffix.lower() == ".pdf" else "application/epub+zip"
                 with open(caminho, "rb") as f:
                     r = requests.post(
-                        f"{ORACLE_RELAY_URL}/livros",
+                        f"{_get_hub_url()}/livros",
                         headers={"Authorization": f"Bearer {self.token}"},
                         files={"file": (caminho.name, f, mime)},
                         data={"deviceId": DEVICE_ID, "titulo": titulo or caminho.stem},
@@ -603,11 +642,6 @@ class SpookLeitorManager:
         btn_abrir.add_css_class("spook-accent")
         btn_abrir.connect("clicked", lambda _: self._escolher_arquivo_local())
         acoes.append(btn_abrir)
-
-        btn_gdrive = Gtk.Button(label="GOOGLE DRIVE")
-        btn_gdrive.add_css_class("spook-btn")
-        btn_gdrive.connect("clicked", lambda _: self._abrir_google_drive())
-        acoes.append(btn_gdrive)
         cabeca.append(acoes)
 
         raiz.append(cabeca)
@@ -694,7 +728,7 @@ class SpookLeitorManager:
         # Disponibilidade local / na nuvem
         local = self._caminho_local(book_id, ext)
         if local is None:
-            tag = Gtk.Label(label="⇣ DOWNLOADING" if book_id in self._baixando else "☁ DRIVE", xalign=0)
+            tag = Gtk.Label(label="⇣ DOWNLOADING" if book_id in self._baixando else "☁ HUB", xalign=0)
             tag.add_css_class("spook-status")
             tag.add_css_class("spook-note")
             sub_linha.append(tag)
@@ -757,7 +791,7 @@ class SpookLeitorManager:
         self._salvar_livros()
 
     def _remover_da_lista(self, book_id: str):
-        """Remove da LISTA nos dois aparelhos. O arquivo continua no Drive."""
+        """Remove da LISTA nos dois aparelhos. O arquivo continua no Hub."""
         self.livros_lista = [l for l in self.livros_lista if l.get("bookId") != book_id]
         enviado = False
         if self.sio and self.sio_conectado:
@@ -771,112 +805,12 @@ class SpookLeitorManager:
         self._salvar_livros()
         self._carregar_biblioteca()
 
-    def _abrir_google_drive(self):
-        """Prateleira do Drive: escolhe -> baixa -> abre aqui."""
-        self._abrir_books_do_drive()
-
-    def _abrir_drive_no_navegador(self):
-        url = "https://drive.google.com/drive/folders/1aY8nMTCHQsB1-lS-o6UcmCZk4YDdWXSL"
-        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self._set_status_sync("Opened Google Drive SPOOK folder")
-
-    def _abrir_books_do_drive(self):
-        """Mostra a prateleira (Drive) e abre/baixa o livro escolhido."""
-        if not self.sio or not self.sio_conectado:
-            self._set_status_sync("Oracle Relay offline")
-            return
-        self._pedir_prateleira()
-        GLib.timeout_add(600, lambda: (self._mostrar_dialogo_drive(), False)[1])
-
-    def _mostrar_dialogo_drive(self):
-        livros = [l for l in self.livros_lista if not l.get("removido")]
-        if not livros:
-            self._set_status_sync("No books on the shelf yet")
-            return
-
-        win = Gtk.Window(title="SPOOK SHELF", transient_for=self.app.janela, modal=True)
-        win.set_default_size(640, 520)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.add_css_class("spook-root")
-
-        lab = Gtk.Label(label=f"SELECT A BOOK ({len(livros)})", xalign=0)
-        lab.add_css_class("spook-title")
-        box.append(lab)
-
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_vexpand(True)
-        lista_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-
-        for livro in livros:
-            card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            card.add_css_class("spook-card")
-
-            icone_tipo = Gtk.Label(label="[PDF]" if (livro.get("ext") or "") == "pdf" else "[EPUB]")
-            icone_tipo.add_css_class("spook-status")
-            icone_tipo.add_css_class("spook-warn" if (livro.get("ext") or "") == "pdf" else "spook-ok")
-            card.append(icone_tipo)
-
-            info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            info_box.set_hexpand(True)
-            tit = Gtk.Label(label=livro.get("titulo", "Unknown"), xalign=0)
-            tit.add_css_class("spook-loc")
-            tit.set_ellipsize(Pango.EllipsizeMode.END)
-            info_box.append(tit)
-
-            sub = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            tam = livro.get("tamanho", 0) or 0
-            tam_str = f"{tam/1024/1024:.1f} MB" if tam > 1024 * 1024 else f"{tam/1024:.0f} KB"
-            sub.append(Gtk.Label(label=tam_str, xalign=0))
-            ret = livro.get("retomar") or {}
-            if ret.get("em"):
-                sub.append(Gtk.Label(label=f"p.{int(ret.get('page') or 0) + 1}", xalign=0))
-            if livro.get("done"):
-                tag = Gtk.Label(label="DONE", xalign=0)
-                tag.add_css_class("spook-ok")
-                sub.append(tag)
-            if self._caminho_local(livro.get("bookId"), livro.get("ext")):
-                tag = Gtk.Label(label="LOCAL", xalign=0)
-                tag.add_css_class("spook-ok")
-                sub.append(tag)
-            info_box.append(sub)
-            card.append(info_box)
-
-            btn = Gtk.Button(label="OPEN")
-            btn.add_css_class("spook-btn")
-            btn.add_css_class("spook-accent")
-            btn.connect("clicked", lambda _, l=livro, w=win: (w.close(), self._abrir_livro(l)))
-            card.append(btn)
-            lista_box.append(card)
-
-        scroll.set_child(lista_box)
-        box.append(scroll)
-
-        rodape = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_navegador = Gtk.Button(label="BROWSER ↗")
-        btn_navegador.add_css_class("spook-btn")
-        btn_navegador.connect("clicked", lambda _: self._abrir_drive_no_navegador())
-        rodape.append(btn_navegador)
-
-        spacer = Gtk.Box()
-        spacer.set_hexpand(True)
-        rodape.append(spacer)
-
-        btn_close = Gtk.Button(label="CLOSE")
-        btn_close.add_css_class("spook-btn")
-        btn_close.connect("clicked", lambda _: win.close())
-        rodape.append(btn_close)
-        box.append(rodape)
-
-        win.set_child(box)
-        win.present()
-
     def _escolher_arquivo_local(self):
         dialog = Gtk.FileDialog()
         dialog.open(self.app.janela, None, lambda d, res: self._on_arquivo_escolhido(d, res))
 
     def _on_arquivo_escolhido(self, dialog, res):
-        """OPEN FILE: copia para ~/SpookReader/<bookId>.<ext> e publica no Drive."""
+        """OPEN FILE: copia para ~/SpookReader/<bookId>.<ext> e publica no Hub."""
         try:
             f = dialog.open_finish(res)
             if not f:
@@ -1061,7 +995,7 @@ class SpookLeitorManager:
 
     def _abrir_livro(self, livro: Dict[str, Any]):
         """Abre o livro a partir do arquivo LOCAL (~/SpookReader/<bookId>.<ext>).
-        Se ele nao existe aqui mas esta no Drive, baixa e reabre sozinho."""
+        Se ele nao existe aqui mas esta no Hub, baixa e reabre sozinho."""
         book_id = str(livro.get("bookId") or "")
         ext = (livro.get("ext") or "").lower()
 
@@ -1087,7 +1021,7 @@ class SpookLeitorManager:
                     self._set_status_sync(f"⇣ Downloading {(livro.get('titulo') or '')[:40]}...")
                     threading.Thread(target=self._baixar_livro, args=(livro, True), daemon=True).start()
             else:
-                self._set_status_sync("File not available here: use GOOGLE DRIVE or OPEN FILE")
+                self._set_status_sync("File not available here: use OPEN FILE or download from the shelf")
             return
 
         livro["caminho"] = str(caminho)

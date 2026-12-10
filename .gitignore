@@ -1,7 +1,10 @@
 .env
 __pycache__/
 *.pyc
+.pytest_cache/
 *.log
+# Estado local do hub_store (chat, tasks, media, finance...), nunca versionar
+/data/
 *.jsonl
 .directory
 compartilhados/

@@ -1,5 +1,5 @@
 """
-Gera o .docx dos relatorios de scan: abre e EDITA no Drive (Google Docs) com a
+Gera o .docx dos relatorios de scan: abre e EDITA no editor de texto com a
 fonte monoespacada e as cores semanticas da janela de reports do app.
 
 O .typ e montado na mao (sem pandoc) porque so assim da pra reproduzir o
@@ -12,7 +12,7 @@ O .docx e escrito na mao (OOXML dentro de um zip da stdlib) porque assim da
 para por cor em CADA trecho da linha — o pandoc so aceitaria cor por estilo.
 
 O .txt continua sendo escrito em disco porque e dele que a tela do app monta
-o cabecalho e mostra a saida — mas ele NAO sobe para o Drive.
+o cabecalho e mostra a saida — mas ele NAO sobe para o Hub.
 
 A geracao de .pdf (typst, fundo escuro igual a janela) continua no codigo em
 _typst()/_pdf(), so nao e mais usada: no fundo escuro a ordem do layout nao
@@ -184,7 +184,7 @@ D = {
     "apagado": "12664A",  # verde escuro de separadores/linha de ruido
     "numero": "8A8F98",   # numero da linha
 }
-FONTE_DOCX = "JetBrains Mono"   # o Drive/Google Docs tambem tem essa fonte
+FONTE_DOCX = "JetBrains Mono"   # fonte monoespacada usada no app
 
 
 def _xml(txt) -> str:
@@ -293,8 +293,8 @@ def _docx(dados: dict, destino: str) -> str:
                 z.writestr(nome, dados_parte)
         return destino
 
-    # sem pandoc: cai no pacote minimo (o Drive pode recusar, mas o arquivo
-    # ainda e um .docx valido e editavel no LibreOffice/Word)
+    # sem pandoc: cai no pacote minimo (alguns editores podem recusar, mas o
+    # arquivo ainda e um .docx valido e editavel no LibreOffice/Word)
     estilos = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -415,8 +415,8 @@ def gerar_documentos(
 ) -> dict:
     """
     Escreve em destino_dir:
-      <base>.docx  (editavel no Drive, fonte mono e cores por trecho)
-      <base>.txt   (texto puro, fonte local da tela do app — NAO vai pro Drive)
+      <base>.docx  (editavel, fonte mono e cores por trecho)
+      <base>.txt   (texto puro, fonte local da tela do app — NAO vai pro Hub)
     Devolve {"docx":..., "txt":..., "erros": [...]}
     """
     os.makedirs(destino_dir, exist_ok=True)

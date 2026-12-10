@@ -31,6 +31,7 @@ if str(BASE) not in sys.path:
     sys.path.insert(0, str(BASE))
 
 import hub_store
+import hub_router
 from spook_leitor import SpookLeitorManager
 from spook_pad import SpookPadManager
 
@@ -39,12 +40,18 @@ CELULAR_STATUS = Path("/tmp/celular_status.json")
 CELULAR_STATUS_PY = BASE / "celular_status.py"
 API_BASE = "http://127.0.0.1:5000"
 # Hub (relay): Umbrel e o primario; Oracle fica como reserva.
-UMBREL_URL = "http://192.0.2.10:5000"
-ORACLE_URL = "http://192.0.2.11:5000"
-HUB_URL = UMBREL_URL
-SOCKET_URL = HUB_URL
+# O hub_router decide o hub ativo e volta sozinho ao Umbrel (backoff exponencial).
 MIDIA_OVERLAY_DIR = Path("/tmp/spook_media_overlay")
 ICON_ROUND = Path.home() / ".local/share/icons/spook_round.png"
+
+
+def _hub_url() -> str:
+    return hub_router.get_hub_url().rstrip("/")
+
+
+def _ai_url() -> str:
+    return _hub_url() + "/ia"
+
 
 # IPs Tailscale (painel de dispositivos)
 IP_ARCH = "192.0.2.12"
@@ -53,7 +60,6 @@ IP_ORACLE = "192.0.2.11"
 IP_POCO = "192.0.2.13"
 
 ICON = ICON_ROUND if ICON_ROUND.exists() else Path.home() / ".local/share/icons/spook.png"
-AI_URL = f"{HUB_URL}/ia"
 # Log de TODOS os eventos socket (catch-all). Desligado por padrao: com o socket
 # reconectando, o dump de cada evento enchia o journal (1,1M linhas em 2 dias).
 DEBUG_EVENTOS = bool(os.environ.get("SPOOK_OVERLAY_DEBUG"))
@@ -892,7 +898,7 @@ class SpookOverlay(Gtk.Application):
         self.leitor_mgr = SpookLeitorManager(self)
         pagina_leitor = self.leitor_mgr.criar_pagina()
         tabs.append_page(pagina_leitor, _aba_icone_texto("book", "READER"))
-        # PAD: notas cross-device (robô: relay -> gdrive:SPOOK/pad)
+        # PAD: notas cross-device (robô: relay -> SPOOK_DADOS/pad)
         self.pad_mgr = SpookPadManager(self)
         self.pad_mgr.task_listar_cb = self._tarefas_pedir
         self.pad_mgr.task_add_cb = self._tarefa_adicionar
@@ -1049,7 +1055,7 @@ class SpookOverlay(Gtk.Application):
             if destino.exists() and destino.stat().st_size > 0:
                 return str(destino)
             destino.parent.mkdir(parents=True, exist_ok=True)
-            url = SOCKET_URL + "/media/" + urllib.request.quote(nome)
+            url = _hub_url() + "/media/" + urllib.request.quote(nome)
             token = None
             arquivo_token = Path.home() / ".pentestlink" / "token_sessao.txt"
             if arquivo_token.exists():
@@ -1063,6 +1069,7 @@ class SpookOverlay(Gtk.Application):
             if destino.exists() and destino.stat().st_size > 0:
                 return str(destino)
         except Exception:
+            hub_router.mark_hub_unhealthy()
             pass
         return None
 
@@ -1402,7 +1409,7 @@ class SpookOverlay(Gtk.Application):
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
-                req = urllib.request.Request(f"{SOCKET_URL}/healthz")
+                req = urllib.request.Request(f"{_hub_url()}/healthz")
                 if tok:
                     req.add_header("Authorization", f"Bearer {tok}")
                 with urllib.request.urlopen(req, timeout=8, context=ctx) as r:
@@ -1413,7 +1420,7 @@ class SpookOverlay(Gtk.Application):
                 # Check connected clients
                 android_online = False
                 try:
-                    ireq = urllib.request.Request(f"{SOCKET_URL}/api/connected")
+                    ireq = urllib.request.Request(f"{_hub_url()}/api/connected")
                     if tok:
                         ireq.add_header("Authorization", f"Bearer {tok}")
                     with urllib.request.urlopen(ireq, timeout=8, context=ctx) as ri:
@@ -1435,6 +1442,8 @@ class SpookOverlay(Gtk.Application):
                 GLib.idle_add(lambda: self._set_prog("server-status", 1.0, "spook-prog-ok"))
                 GLib.idle_add(lambda: self._atualizar_status(android_online))
             except Exception:
+                hub_router.mark_hub_unhealthy()
+
                 def _err():
                     self.relay_status_label.set_text("OFFLINE")
                     self.relay_status_label.remove_css_class("spook-ok")
@@ -1454,7 +1463,7 @@ class SpookOverlay(Gtk.Application):
                 tf = Path.home() / ".pentestlink" / "token_sessao.txt"
                 if tf.exists():
                     tok = tf.read_text().strip() or None
-                url = f"{SOCKET_URL}/relatorios"
+                url = f"{_hub_url()}/relatorios"
                 req = urllib.request.Request(url)
                 if tok:
                     req.add_header("Authorization", f"Bearer {tok}")
@@ -1471,13 +1480,14 @@ class SpookOverlay(Gtk.Application):
             except Exception:
                 GLib.idle_add(lambda: self.relay_reports_label.set_text("—"))
                 GLib.idle_add(lambda: self._set_prog("server-report", 0.0, "spook-prog-warn"))
+                hub_router.mark_hub_unhealthy()
 
             try:
                 tok = None
                 tf = Path.home() / ".pentestlink" / "token_sessao.txt"
                 if tf.exists():
                     tok = tf.read_text().strip() or None
-                url = f"{SOCKET_URL}/media"
+                url = f"{_hub_url()}/media"
                 req = urllib.request.Request(url)
                 if tok:
                     req.add_header("Authorization", f"Bearer {tok}")
@@ -1494,6 +1504,7 @@ class SpookOverlay(Gtk.Application):
             except Exception:
                 GLib.idle_add(lambda: self.relay_media_label.set_text("—"))
                 GLib.idle_add(lambda: self._set_prog("server-media", 0.0, "spook-prog-ok"))
+                hub_router.mark_hub_unhealthy()
         self._bg(_fazer)
 
     # ── SCANS ──
@@ -1814,7 +1825,7 @@ class SpookOverlay(Gtk.Application):
                 tf = Path.home() / ".pentestlink" / "token_sessao.txt"
                 if tf.exists():
                     tok = tf.read_text().strip() or None
-                url = f"{SOCKET_URL}/media"
+                url = f"{_hub_url()}/media"
                 req = urllib.request.Request(url)
                 if tok:
                     req.add_header("Authorization", f"Bearer {tok}")
@@ -1829,6 +1840,7 @@ class SpookOverlay(Gtk.Application):
                     else:
                         GLib.idle_add(lambda: self._popular_galeria([]))
             except Exception:
+                hub_router.mark_hub_unhealthy()
                 GLib.idle_add(lambda: self._popular_galeria([]))
         self._bg(_fazer)
 
@@ -2245,17 +2257,28 @@ class SpookOverlay(Gtk.Application):
         corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{nome}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
         corpo += dados
         corpo += f'\r\n--{boundary}--\r\n'.encode()
-        req = urllib.request.Request(
-            SOCKET_URL + "/upload",
-            data=corpo,
-            method="POST",
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "Authorization": f"Bearer {token}" if token else token or "",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=90) as r:
-            r.read()
+        ultima_falha = None
+        for tentativa in range(2):
+            req = urllib.request.Request(
+                _hub_url() + "/upload",
+                data=corpo,
+                method="POST",
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "Authorization": f"Bearer {token}" if token else token or "",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=90) as r:
+                    r.read()
+                return
+            except Exception as erro:
+                ultima_falha = erro
+                # Hub ativo caiu: marca a falha; a proxima volta ja tenta o reserva.
+                if tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+        if ultima_falha:
+            raise ultima_falha
 
     def _refresh_chat(self, fonte_espelho=None, force_scroll=False):
         # Reconciliar o cache vivo com o espelho local (fonte de verdade p/ msgs
@@ -2274,7 +2297,7 @@ class SpookOverlay(Gtk.Application):
     def _merge_chat_espelho(self):
         """Reconciliação periódica espelho -> cache vivo. Quando o socket do relay
         está online, o cache vivo É a fonte de verdade (chat_lista/chat_nova/chat_apagada)
-        — reconciliação com o espelho local (Drive) só roda offline, senão removeria
+        — reconciliação com o espelho local do Hub só roda offline, senão removeria
         msgs válidas que o relay mandou e o mirror local (morto) não possui."""
         if self._socket_online:
             return True
@@ -2633,8 +2656,30 @@ class SpookOverlay(Gtk.Application):
                     token = arquivo_token.read_text().strip() or None
             except Exception:
                 token = None
-            self.sio = socketio.Client(reconnection=True, reconnection_attempts=10, reconnection_delay=2)
+            # Desabilita reconexao automatica: nos reconectamos manualmente via
+            # hub_router.set_failover_callback() para apontar para o hub ativo.
+            self.sio = socketio.Client(reconnection=False)
             auth = {"token": token, "device": "overlay"} if token else None
+
+            def _conectar_socket():
+                try:
+                    self.sio.connect(_hub_url(), auth=auth, wait_timeout=10, namespaces=["/", "/ia"])
+                    self._socket_online = True
+                    self._bg(self._puxar_lists)
+                except Exception:
+                    self._socket_online = False
+
+            # Registra callback de failover: reconecta ao novo hub ativo
+            def _on_failover(_is_reserve: bool):
+                print(f"[OVERLAY] Failover callback: reconnecting to {_hub_url()}", flush=True)
+                try:
+                    if self.sio and self.sio.connected:
+                        self.sio.disconnect()
+                except Exception:
+                    pass
+                _conectar_socket()
+
+            hub_router.set_failover_callback(_on_failover)
 
             # Os handlers TEM que existir ANTES do connect: o relay manda
             # `celular_presenca` (e o estado atual) no instante do handshake; o
@@ -2808,11 +2853,7 @@ class SpookOverlay(Gtk.Application):
                 if hasattr(self, "ia_status_label") and self.ia_status_label:
                     GLib.idle_add(lambda: self._ia_atualizar_status_conexao(False))
 
-            self.sio.connect(SOCKET_URL, auth=auth, wait_timeout=10, namespaces=["/", "/ia"])
-            print(f"[OVERLAY] Socket connected: {self.sio.connected}", flush=True)
-            print(f"[OVERLAY] Socket namespaces: {list(self.sio.namespaces.keys()) if hasattr(self.sio, 'namespaces') else 'N/A'}", flush=True)
-            self._socket_online = True
-            self._bg(self._puxar_lists)
+            _conectar_socket()
         except Exception:
             self.sio = None
             self._socket_online = False
@@ -2994,7 +3035,7 @@ class SpookOverlay(Gtk.Application):
                     token = arquivo_token.read_text().strip() or None
             except Exception:
                 token = None
-            sio.connect(AI_URL, auth={"token": token} if token else None, wait_timeout=10)
+            sio.connect(_ai_url(), auth={"token": token} if token else None, wait_timeout=10)
             envio = {"pergunta": pergunta, "usuario": "taylor"}
             if self.ai_session_id:
                 envio["sessao_id"] = self.ai_session_id
@@ -3003,7 +3044,7 @@ class SpookOverlay(Gtk.Application):
             self.ai_messages.append({"role": "ai", "text": result[1] if result[0] else f"Error: {result[1]}"})
         except ImportError:
             import urllib.request
-            req = urllib.request.Request(AI_URL.replace("socket.io", ""), data=b"{}")
+            req = urllib.request.Request(_ai_url().replace("socket.io", ""), data=b"{}")
             self.ai_messages.append({"role": "ai", "text": "Install python-socketio for AI: pip install python-socketio[client]"})
         except Exception as e:
             self.ai_messages.append({"role": "ai", "text": f"Error: {str(e)[:100]}"})
@@ -3041,7 +3082,7 @@ class SpookOverlay(Gtk.Application):
         hdr.append(refresh)
         box.append(hdr)
         desc = Gtk.Label(
-            label="Location shared via Drive. Send live GPS from the phone (SPOOK app) ",
+            label="Location shared via the Hub. Send live GPS from the phone (SPOOK app) ",
             xalign=0, wrap=True,
         )
         desc.add_css_class("spook-note")
@@ -3050,7 +3091,7 @@ class SpookOverlay(Gtk.Application):
         return self._scroll(box)
 
     def _atualizar_local(self):
-        # Lê do Drive (rclone, rede) em thread de fundo; renderiza na main via idle.
+        # Lê do arquivo local; renderiza na main via idle.
         def _ler_e_render():
             try:
                 import localizacao
@@ -3189,7 +3230,7 @@ class SpookOverlay(Gtk.Application):
                 tf = Path.home() / ".pentestlink" / "token_sessao.txt"
                 if tf.exists():
                     tok = tf.read_text().strip() or None
-                req = urllib.request.Request(f"{UMBREL_URL}/metrics")
+                req = urllib.request.Request(f"{hub_router.PRIMARY}/metrics")
                 if tok:
                     req.add_header("Authorization", f"Bearer {tok}")
                 ctx = ssl.create_default_context()
@@ -3347,7 +3388,7 @@ class SpookOverlay(Gtk.Application):
         estado = "CHARGING" if cel.get("carregando") else "DISCHARGING"
 
         def _v(x):
-            return "--" if x is None else x
+            return "—" if x is None else x
 
         self.android_bat_label.set_text(
             f"{bat_cel}% {estado}" if bat_cel is not None else "—"

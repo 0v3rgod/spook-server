@@ -68,6 +68,7 @@ import collections
 import requests
 import uuid
 import hub_store
+import hub_router
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -119,7 +120,6 @@ ignorar_proxima_leitura_clipboard = {"valor": False}
 PASTA_RECEBIDOS = Path.home() / "pentestlink-servidor" / "recebidos"
 PASTA_COMPARTILHADOS = Path.home() / "pentestlink-servidor" / "compartilhados"
 PASTA_RELATORIOS = Path.home() / "pentestlink-servidor" / "relatorios"
-RELATORIOS_DRIVE = "relatorios"
 ARQUIVO_NOTIFICACOES = Path.home() / "pentestlink-servidor" / "notificacoes.jsonl"
 ARQUIVO_CONFIGURACAO = Path.home() / "pentestlink-servidor" / ".env"
 ARQUIVO_SPOOK_II_COMANDO = Path("/tmp/spook-ii-command.json")
@@ -525,7 +525,7 @@ def responder_chat_ia(dados):
 def salvar_relatorio(nome, titulo, resultado):
     instante = time.strftime("%Y-%m-%d %H:%M:%S %z")
     arquivo = PASTA_RELATORIOS / f"{nome}_{time.strftime('%Y%m%d_%H%M%S')}.txt"
-    # cabecalho no mesmo formato do agente do Termux, pra pasta unica no Drive.
+    # cabecalho no mesmo formato do agente do Termux, pra pasta unica no Hub.
     # o titulo pode vir multi-linha ("perfil alvo\n$ comando"): separa em
     # PROFILE/COMMAND em vez de deixar a 2a linha invadir o cabecalho.
     linhas_titulo = [l.strip() for l in str(titulo or "").splitlines() if l.strip()]
@@ -547,10 +547,29 @@ def salvar_relatorio(nome, titulo, resultado):
     rodape = "\n".join(["", "=" * 68, "  END OF REPORT  //  SPOOK", "=" * 68, ""])
     arquivo.write_text(cabecalho + corpo + rodape, encoding="utf-8")
     arquivo.chmod(0o600)
-    try:
-        subprocess.run(["rclone", "copyto", str(arquivo), f"gdrive:SPOOK/{RELATORIOS_DRIVE}/{arquivo.name}"], timeout=60, capture_output=True)
-    except Exception:
-        pass
+    # Envia ao Hub ativo (Umbrel primario, Oracle reserva). Se o Umbrel cair,
+    # marca a falha e tenta de novo no reserva; se ambos falharem o relatorio
+    # fica local (a proxima geracao reenvia nada — o arquivo continua em disco).
+    for tentativa in range(2):
+        hub_url = hub_router.get_hub_url().rstrip("/")
+        try:
+            with open(str(arquivo), "rb") as f:
+                r = requests.post(
+                    f"{hub_url}/upload",
+                    files={"file": (arquivo.name, f)},
+                    data={"pasta": "relatorios"},
+                    headers={"Authorization": "Bearer " + os.environ.get("SPOOK_TOKEN", "")},
+                    timeout=15,
+                )
+            if r.status_code < 500:
+                break
+            if tentativa == 0:
+                hub_router.mark_hub_unhealthy()
+        except Exception:
+            if tentativa == 0:
+                hub_router.mark_hub_unhealthy()
+                continue
+            break
     return arquivo
 
 
@@ -1240,20 +1259,6 @@ def rota_localizacao():
         return {"erro": str(e)}, 500
 
 
-@app.route("/arquivo-link", methods=["GET"])
-def arquivo_link():
-    nome = request.args.get("nome", "")
-    if not nome:
-        return {"erro": "nome vazio"}, 400
-    try:
-        arquivo_id = hub_store.id_arquivo(nome)
-        if arquivo_id:
-            return {"link": f"https://drive.google.com/file/d/{arquivo_id}/view"}
-        return {"erro": "não encontrado no drive"}, 404
-    except Exception as e:
-        return {"erro": str(e)}, 500
-
-
 @app.route("/upload", methods=["POST"])
 def rota_upload_media():
     auth_header = request.headers.get("Authorization", "")
@@ -1492,7 +1497,7 @@ def _emitir_chat_nova(msg):
     """Emite chat_nova deduplicado por id.
 
     O mesmo evento chega por até 3 caminhos (broadcast do chat_enviar, monitor
-    via mirror/Drive e o loop-back do Relay Bridge). Sem dedup, clientes do
+    via mirror do Hub e o loop-back do Relay Bridge). Sem dedup, clientes do
     socket do Arch viam a mesma mensagem 2x-3x ("oioi").
     """
     mid = msg.get("id")

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Gera .pdf/.docx dos relatorios .txt que ainda nao tem documento e sobe pro Drive.
+Gera .pdf/.docx dos relatorios .txt que ainda nao tem documento e salva na pasta de relatorios local.
 Resumivel: pula quem ja tem .pdf. Uso: backfill_documentos.py [limite]
 """
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -13,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import relatorio_doc  # noqa: E402
 
 PASTA = Path.home() / "pentestlink-servidor" / "relatorios"
-DRIVE = "gdrive:SPOOK/relatorios"
 
 
 def main():
@@ -31,18 +29,7 @@ def main():
             falha += 1
             continue
         r = relatorio_doc.gerar_documentos(str(PASTA), txt.stem, texto)
-        subidos = []
-        for caminho in (r.get("pdf"), r.get("docx")):
-            if not caminho:
-                continue
-            nome = os.path.basename(caminho)
-            p = subprocess.run(["rclone", "copyto", caminho, "%s/%s" % (DRIVE, nome)],
-                               capture_output=True, timeout=180)
-            if p.returncode == 0:
-                subidos.append(nome)
-            else:
-                print("   upload falhou %s: %s" % (nome, p.stderr.decode()[:120]), flush=True)
-        if subidos:
+        if r.get("pdf") or r.get("docx"):
             ok += 1
         else:
             falha += 1

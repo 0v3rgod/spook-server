@@ -4,8 +4,8 @@
 SPOOK // PAD — notas cross-device (Arch <-> Poco), no espirito do Sync do Obsidian.
 
 Mesmo desenho do app Android:
-  * uma nota = um JSON no relay (`gdrive:SPOOK/pad/<id>.json`, espelho em
-    `data/pad/` na VM); o relay e' a fonte da verdade e NUNCA mescla;
+  * uma nota = um JSON no relay (Hub local: Umbrel/Oracle `SPOOK_DADOS/pad/<id>.json`);
+    o relay e' a fonte da verdade e NUNCA mescla;
   * sha256 do texto = identidade da versao;
   * `base_hash` = a versao em que eu me baseei; se o relay ja mudou, e'
     conflito e o merge de 3 vias (base, meu, dele) acontece AQUI;
@@ -33,15 +33,18 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from spook_horas import SpookHorasManager
+import hub_router
 
 # ============================== CONFIG ==============================
 
-RELAY_URL = "http://192.0.2.10:5000"  # primario=Umbrel; reserva=Oracle 192.0.2.11
 TOKEN_FILE = Path.home() / ".pentestlink" / "token_sessao.txt"
 CACHE_DIR = Path.home() / ".cache" / "spook-pad"
 NOTAS_FILE = CACHE_DIR / "notas.json"
 
 DEVICE_ID = "arch-desktop"
+
+def _get_hub_url() -> str:
+    return hub_router.get_hub_url()
 
 # paleta neon do app (uma cor estavel por nota)
 CORES = [
@@ -826,22 +829,32 @@ class SpookPadManager:
 
     # ---------------------------------------------------------------- rede
     def _http(self, metodo, rota, corpo=None, timeout=8):
-        url = RELAY_URL.rstrip("/") + rota
-        headers = {"Authorization": f"Bearer {self.token}"}
-        try:
-            if metodo == "GET":
-                r = requests.get(url, headers=headers, timeout=timeout)
-            elif metodo == "POST":
-                r = requests.post(url, headers=headers, json=corpo or {}, timeout=timeout)
-            elif metodo == "DELETE":
-                r = requests.delete(url, headers=headers, timeout=timeout)
-            else:
+        # Duas tentativas: se o Umbrel cair, marca a falha, o HubRouter passa a
+        # apontar o Oracle e a segunda tentativa ja sai no reserva.
+        for tentativa in range(2):
+            url = _get_hub_url().rstrip("/") + rota
+            headers = {"Authorization": f"Bearer {self.token}"}
+            try:
+                if metodo == "GET":
+                    r = requests.get(url, headers=headers, timeout=timeout)
+                elif metodo == "POST":
+                    r = requests.post(url, headers=headers, json=corpo or {}, timeout=timeout)
+                elif metodo == "DELETE":
+                    r = requests.delete(url, headers=headers, timeout=timeout)
+                else:
+                    return None
+                if r.status_code != 200:
+                    if r.status_code >= 500 and tentativa == 0:
+                        hub_router.mark_hub_unhealthy()
+                        continue
+                    return None
+                return r.json()
+            except Exception:
+                if tentativa == 0:
+                    hub_router.mark_hub_unhealthy()
+                    continue
                 return None
-            if r.status_code != 200:
-                return None
-            return r.json()
-        except Exception:
-            return None
+        return None
 
     def sincronizar(self, forcar=False):
         if self._sincronizando:
@@ -2756,7 +2769,7 @@ class SpookPadManager:
             # Sem valor de parcela informado: divide o total.
             valor_parcela = round(total / parcelas, 2)
 
-        # Build expense data (snake_case = formato canonico do relay/Drive)
+        # Build expense data (snake_case = formato canonico do relay/Hub)
         expense_data = {
             "title": desc.strip(),
             "total_amount": round(total, 2),
@@ -2787,7 +2800,7 @@ class SpookPadManager:
         try:
             token = hub_store.obter_token_sessao()
             r = requests.post(
-                f"http://192.0.2.10:5000/finance",
+                f"{_get_hub_url()}/finance",
                 json=expense_data,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
@@ -2808,7 +2821,7 @@ class SpookPadManager:
             token = hub_store.obter_token_sessao()
             expense_id = expense_data.pop("id", "")
             r = requests.post(
-                f"http://192.0.2.10:5000/finance/{expense_id}",
+                f"{_get_hub_url()}/finance/{expense_id}",
                 json=expense_data,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
@@ -2852,7 +2865,7 @@ class SpookPadManager:
         try:
             token = hub_store.obter_token_sessao()
             r = requests.delete(
-                f"http://192.0.2.10:5000/finance/{expense_id}",
+                f"{_get_hub_url()}/finance/{expense_id}",
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=10
             )
@@ -2866,7 +2879,7 @@ class SpookPadManager:
         GLib.idle_add(lambda: (self._render_finance_dashboard(), False)[1])
 
     def _fmt_brl(self, valor):
-        """Formata um valor EM REAIS (o relay/Drive trafega reais, nao centavos)."""
+        """Formata um valor EM REAIS (o relay/Hub trafega reais, nao centavos)."""
         try:
             return "R$ " + f"{float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
         except (TypeError, ValueError):
@@ -3502,7 +3515,7 @@ class SpookPadManager:
         nid = self.ed_id
         win, raiz = self._janela_modal("SPOOK // DELETE", 520, 240)
         lab = Gtk.Label(
-            label="Delete this note?\n\nIt disappears from every device.\nThe file stays in Drive (tombstone).",
+            label="Delete this note?\n\nIt disappears from every device.\nThe file stays on the Hub (tombstone).",
             justify=Gtk.Justification.CENTER,
         )
         lab.add_css_class("spook-note")
