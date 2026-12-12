@@ -1216,7 +1216,7 @@ class SpookOverlay(Gtk.Application):
         "chat": "chat",        # CHAT = nuvem de conversa
         "reader": "book",      # READER = livro
         "pad": "note",         # PAD = nota
-        "galeria": "media",    # GALERIA = mídia
+        "galeria": "media",    # GALLERY = media
         "ghost": "ghost",      # SCANS = fantasminha
         "robot": "robot",      # IA = robozinho
     }
@@ -1708,7 +1708,7 @@ class SpookOverlay(Gtk.Application):
         self.hub_pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         pages = [
             ("chat", "CHAT", "chat"),
-            ("galeria", "GALERIA", "media"),
+            ("galeria", "GALLERY", "media"),
         ]
         for key, label, icon_name in pages:
             btn = Gtk.Button()
@@ -2674,7 +2674,9 @@ class SpookOverlay(Gtk.Application):
 
             def _conectar_socket():
                 try:
-                    self.sio.connect(_hub_url(), auth=auth, wait_timeout=10, namespaces=["/", "/ia"])
+                    # WebSocket first: polling sessions are dropped by the relay
+                    # after ~93s (ping timeout), websocket stays up (verified).
+                    self.sio.connect(_hub_url(), auth=auth, wait_timeout=10, namespaces=["/", "/ia"], transports=["websocket", "polling"])
                     self._socket_online = True
                     self._bg(self._puxar_lists)
                 except Exception:
@@ -2723,7 +2725,7 @@ class SpookOverlay(Gtk.Application):
                     t.get("id"): t for t in tasks
                     if isinstance(t, dict) and t.get("id")
                 }
-                self.pad_mgr.aplicar_tarefas(list(self._tasks_cache.values()))
+                _medir("task_lista", lambda: self.pad_mgr.aplicar_tarefas(list(self._tasks_cache.values())))
 
             @self.sio.on("task_nova")
             def on_task_nova(msg):
@@ -2808,14 +2810,25 @@ class SpookOverlay(Gtk.Application):
                 _aplicar_finance_cache()
 
             # ── PAD: socket = sync instantaneo entre celular e overlay ──
+            def _medir(nome, fn):
+                # Diagnostico: o handler roda na thread de leitura do socket.
+                # Se demorar mais que o ping, a conexao cai (transport error).
+                t0 = time.monotonic()
+                try:
+                    return fn()
+                finally:
+                    dt = time.monotonic() - t0
+                    if dt > 2:
+                        print(f"[OVERLAY] handler {nome} bloqueou {dt:.1f}s", flush=True)
+
             @self.sio.on("pad_lista")
             def on_pad_lista(d):
-                self.pad_mgr.aplicar_lista((d or {}).get("notas", []))
+                _medir("pad_lista", lambda: self.pad_mgr.aplicar_lista((d or {}).get("notas", [])))
 
             @self.sio.on("pad_atualizada")
             def on_pad_atualizada(nota):
                 if isinstance(nota, dict) and nota.get("id"):
-                    self.pad_mgr.aplicar_remoto(nota)
+                    _medir("pad_atualizada", lambda: self.pad_mgr.aplicar_remoto(nota))
                     GLib.idle_add(self.pad_mgr._pos_sync)
 
             @self.sio.on("pad_apagada")
@@ -2852,6 +2865,7 @@ class SpookOverlay(Gtk.Application):
 
             @self.sio.on("connect")
             def on_connect():
+                print("[OVERLAY] socket connected", flush=True)
                 self._socket_online = True
                 # Header and AI label reflect the real socket state (before,
                 # the header stayed OFFLINE if presence was missed at handshake).
@@ -2870,7 +2884,8 @@ class SpookOverlay(Gtk.Application):
                 GLib.idle_add(lambda: (self.pad_mgr.sincronizar(), False)[1])
 
             @self.sio.on("disconnect")
-            def on_disconnect():
+            def on_disconnect(reason=None):
+                print(f"[OVERLAY] socket disconnected: {reason}", flush=True)
                 self._socket_online = False
                 GLib.idle_add(lambda: self._atualizar_status(False))
                 if hasattr(self, "ia_status_label") and self.ia_status_label:
@@ -2892,6 +2907,7 @@ class SpookOverlay(Gtk.Application):
                     conectado = False
                 if conectado:
                     return True
+                print("[OVERLAY] watchdog: socket offline, reconnecting", flush=True)
                 self._reconectando = True
 
                 def _tentar():
@@ -2906,6 +2922,7 @@ class SpookOverlay(Gtk.Application):
                             auth=auth,
                             wait_timeout=10,
                             namespaces=["/", "/ia"],
+                            transports=["websocket", "polling"],
                         )
                         self._socket_online = True
                         # on_connect fires before the client is marked connected
@@ -2975,7 +2992,9 @@ class SpookOverlay(Gtk.Application):
             self.sio.emit("chat_listar", {})
             self.sio.emit("task_listar", {})
             self.sio.emit("finance_listar", {})
-            self.sio.emit("pad_listar", {})
+            # No "pad_listar" socket emit here: the relay's 207KB pad_lista
+            # payload wedges the session writer (pings stop, socket dies at
+            # ~100s). PAD syncs over HTTP in pad_mgr.sincronizar() instead.
         except Exception as e:
             print(f"_puxar_lists error: {e}", flush=True)
 
@@ -3107,7 +3126,7 @@ class SpookOverlay(Gtk.Application):
                     token = arquivo_token.read_text().strip() or None
             except Exception:
                 token = None
-            sio.connect(_ai_url(), auth={"token": token} if token else None, wait_timeout=10)
+            sio.connect(_ai_url(), auth={"token": token} if token else None, wait_timeout=10, transports=["websocket", "polling"])
             envio = {"pergunta": pergunta, "usuario": "taylor"}
             if self.ai_session_id:
                 envio["sessao_id"] = self.ai_session_id
