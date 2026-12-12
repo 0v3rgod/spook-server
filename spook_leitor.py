@@ -813,6 +813,8 @@ class SpookLeitorManager:
         import requests
 
         win = Gtk.Window(title="SPOOK // OPEN FILE")
+        win.add_css_class("spook")
+        win.add_css_class("reader-nav")
         win.set_transient_for(self.app.janela)
         win.set_modal(True)
         win.set_default_size(760, 620)
@@ -826,6 +828,11 @@ class SpookLeitorManager:
         win.set_child(raiz)
 
         topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        if hasattr(self.app, "_icone_svg"):
+            try:
+                topo.append(self.app._icone_svg("book", 18))
+            except Exception:
+                pass
         titulo = Gtk.Label(label="OPEN FROM UMBREL", xalign=0)
         titulo.add_css_class("spook-title")
         titulo.set_hexpand(True)
@@ -839,7 +846,7 @@ class SpookLeitorManager:
         raiz.append(topo)
 
         path_lbl = Gtk.Label(label="data/reader/inbox", xalign=0)
-        path_lbl.add_css_class("pad-meta")
+        path_lbl.add_css_class("reader-path")
         path_lbl.set_ellipsize(Pango.EllipsizeMode.START)
         raiz.append(path_lbl)
 
@@ -847,7 +854,7 @@ class SpookLeitorManager:
             label="Books synced from Google Drive land here. Pick a PDF or EPUB to add it to your shelf.",
             xalign=0,
         )
-        hint.add_css_class("spook-note")
+        hint.add_css_class("reader-hint")
         hint.set_wrap(True)
         raiz.append(hint)
 
@@ -921,7 +928,8 @@ class SpookLeitorManager:
                 lista.append(vazio)
             for d in dirs:
                 row = Gtk.Button()
-                row.add_css_class("spook-btn")
+                row.add_css_class("reader-row")
+                row.add_css_class("reader-row-folder")
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 ic = Gtk.Label(label="📁")
                 box.append(ic)
@@ -933,18 +941,22 @@ class SpookLeitorManager:
                 lista.append(row)
             for f in files:
                 row = Gtk.Button()
-                row.add_css_class("spook-btn")
+                row.add_css_class("reader-row")
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                 ext = (f.get("ext") or "").upper()
                 tag = Gtk.Label(label=f"[{ext}]")
-                tag.add_css_class("spook-warn" if ext == "PDF" else "spook-ok")
+                tag.add_css_class("reader-badge")
+                if ext == "PDF":
+                    tag.add_css_class("reader-badge-pdf")
+                elif ext == "EPUB":
+                    tag.add_css_class("reader-badge-epub")
                 box.append(tag)
                 nome = Gtk.Label(label=f.get("name") or "", xalign=0)
                 nome.set_hexpand(True)
                 nome.set_ellipsize(Pango.EllipsizeMode.END)
                 box.append(nome)
                 tam = Gtk.Label(label=formatar_tamanho(int(f.get("bytes") or 0)))
-                tam.add_css_class("pad-meta")
+                tam.add_css_class("reader-size")
                 box.append(tam)
                 row.set_child(box)
                 row.connect("clicked", lambda _b, item=f: importar(item))
@@ -952,6 +964,7 @@ class SpookLeitorManager:
             status.set_text(
                 f"{len(dirs)} folder(s) · {len(files)} book(s)"
             )
+            status.add_css_class("reader-count")
 
         def importar(item):
             win.set_sensitive(False)

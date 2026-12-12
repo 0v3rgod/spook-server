@@ -1492,6 +1492,7 @@ def pad_salvar(dados):
         int(d.get('em') or 0),
         d.get('base_hash', ''),
         d.get('device', 'android'),
+        d.get('pasta'),
     )
     emit('pad_estado', res)
     if not res.get('conflito') and not res.get('antiga') and not res.get('igual'):
@@ -1505,8 +1506,15 @@ def pad_apagar_socket(dados):
 
 @socketio.on('notificacao_celular')
 def notificacao_recebida_relay(dados):
-    socketio.emit('notificacao_nova', dados)
+    # skip_sid: quem enviou nao recebe de volta (evita eco celular -> relay -> celular)
+    socketio.emit('notificacao_nova', dados, skip_sid=request.sid)
     print(f'[RELAY] Notificacao Android -> {dados.get("app")}: {dados.get("titulo")}')
+
+@socketio.on('notificacao_pc')
+def notificacao_pc_recebida(dados):
+    # Arch -> relay -> celular (o app escuta "pc_notificacao")
+    socketio.emit('pc_notificacao', dados, skip_sid=request.sid)
+    print(f'[RELAY] Notificacao PC -> {dados.get("app")}: {dados.get("titulo")}')
 
 @socketio.on('ia_executar_scan')
 def ia_executar_scan(dados):
@@ -2413,7 +2421,8 @@ def rota_criar_pad():
         return {'ok': False, 'erro': 'Unauthorized'}, 401
     d = request.get_json(silent=True) or {}
     rec = pad_store.criar(
-        d.get('titulo', ''), d.get('texto', ''), d.get('device', 'android')
+        d.get('titulo', ''), d.get('texto', ''), d.get('device', 'android'),
+        pasta=d.get('pasta', ''),
     )
     return {'ok': True, 'nota': rec}
 
@@ -2429,6 +2438,7 @@ def rota_salvar_pad(nid):
         int(d.get('em') or 0),
         d.get('base_hash', ''),
         d.get('device', 'android'),
+        d.get('pasta'),
     )
     if 'nota' not in res:
         return {'ok': False, 'erro': 'falha'}, 500

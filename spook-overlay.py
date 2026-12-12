@@ -286,6 +286,18 @@ progressbar.spook-prog-pink > trough > progress { background: #FF4D9A; }
 .spook-loc { font-size: 13px; color: #F4F1FF; }
 .spook-ok { color: #5CE1E6; }
 .spook-warn { color: #FF7A45; }
+
+/* OPEN FILE / reader browser */
+.reader-path { font-size: 11px; font-family: "JetBrains Mono", monospace; color: #A78BFA; }
+.reader-hint { font-size: 11px; color: #B8B4C8; }
+button.reader-row { padding: 7px 10px; border-radius: 10px; background: #191722; border: 1px solid #2A2736; border-left: 3px solid #7C5CFF; }
+button.reader-row:hover { background: #221E33; border-left-color: #FF4D9A; }
+button.reader-row-folder { border-left-color: #FFB84D; }
+.reader-badge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: rgba(200,200,220,.12); color: #C8C8DC; }
+.reader-badge-pdf { background: rgba(255,77,154,.16); color: #FF4D9A; }
+.reader-badge-epub { background: rgba(92,225,230,.14); color: #5CE1E6; }
+.reader-size { font-size: 10px; color: #8A8F98; font-family: "JetBrains Mono", monospace; }
+.reader-count { color: #5CE1E6; font-weight: 700; }
 .spook-err { color: #FF5C6C; }
 .spook-ip-arch { color: #9CFF57; }
 .spook-ip-umbrel { color: #5CE1E6; }
@@ -357,6 +369,7 @@ button.spook-gal-filter-file-on  { color: #9AA4B2; border-color: #9AA4B2; backgr
 .spook-msg-h-arch { color: #5CE1E6; }
 .spook-msg-h-phone { color: #FF4D9A; }
 .spook-msg-txt { font-size: 14px; color: #FFFFFF; font-weight: 500; }
+.spook-msg-filetext { font-family: "JetBrains Mono", monospace; font-size: 11px; color: #C9C4DA; background: rgba(124,92,255,.10); padding: 8px 10px; border-radius: 8px; }
 
 button.spook-btn {
   background: #1E1C2A; color: #F4F1FF; border-radius: 22px;
@@ -935,6 +948,7 @@ class SpookOverlay(Gtk.Application):
                 pass
         raiz.append(tabs)
         self._init_socketio()
+        self._iniciar_watcher_notificacoes()
 
         janela.set_child(raiz)
         if PANEL_MODE:
@@ -1088,6 +1102,97 @@ class SpookOverlay(Gtk.Application):
         path = self._baixar_midia_http(nome) or hub_store.baixar_midia(nome)
         if path:
             executar(["gio", "open", path])
+
+    # ── notificacoes PC -> celular ──
+    def _iniciar_watcher_notificacoes(self):
+        """Encaminha notificacoes do desktop para o celular (via relay).
+
+        Escuta as chamadas Notify no DBus do sistema (dbus-monitor) e manda
+        app/titulo/texto como `notificacao_pc`; o relay repassa ao celular como
+        `pc_notificacao`. O popup que o overlay mostra para notificacoes DO
+        CELULAR e uma janela GTK (nao uma notificacao do sistema), entao nao e
+        recapturado aqui: sem eco entre os dois lados.
+        """
+        if getattr(self, "_watcher_notif_ativo", False):
+            return
+        self._watcher_notif_ativo = True
+        self._fila_notif_pc = []
+        self._ultimas_notif_pc = []
+
+        def _loop():
+            import subprocess as sp
+            while not self.stop_threads:
+                try:
+                    p = sp.Popen(
+                        ["dbus-monitor", "--session",
+                         "interface='org.freedesktop.Notifications',member='Notify'"],
+                        stdout=sp.PIPE, stderr=sp.DEVNULL, text=True, bufsize=1,
+                    )
+                except Exception as e:
+                    print(f"[OVERLAY] watcher de notificacoes: {e}", flush=True)
+                    return
+                bloco, dentro = [], False
+                for linha in p.stdout:
+                    if self.stop_threads:
+                        p.terminate()
+                        return
+                    s = linha.strip()
+                    if "member=Notify" in s:
+                        dentro, bloco = True, []
+                        continue
+                    if not dentro:
+                        continue
+                    if s.startswith("string "):
+                        v = s[len("string "):]
+                        if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+                            v = v[1:-1]
+                        bloco.append(v)
+                    elif s.startswith("array ["):
+                        # Fim dos argumentos basicos: app, replaces_id,
+                        # icone, resumo, corpo. Depois vem o array de acoes.
+                        if len(bloco) >= 3:
+                            self._enviar_notificacao_pc(
+                                bloco[0], bloco[2], bloco[3] if len(bloco) > 3 else ""
+                            )
+                        dentro, bloco = False, []
+                p.wait()
+
+        threading.Thread(target=_loop, daemon=True).start()
+
+    def _enviar_notificacao_pc(self, app, titulo, texto):
+        titulo = (titulo or "").strip()
+        texto = (texto or "").strip()
+        if not titulo and not texto:
+            return
+        agora = time.time()
+        chave = (app, titulo, texto)
+        ultimas = getattr(self, "_ultimas_notif_pc", [])
+        if any(k == chave and agora - ts < 5 for k, ts in ultimas[-10:]):
+            return  # apps costumam reenviar a mesma notificacao varias vezes
+        ultimas.append((chave, agora))
+        self._ultimas_notif_pc = ultimas[-20:]
+        dados = {"app": app or "arch", "titulo": titulo, "texto": texto, "origem": "arch"}
+        try:
+            if self.sio and self.sio.connected:
+                self.sio.emit("notificacao_pc", dados)
+                return
+        except Exception:
+            pass
+        fila = getattr(self, "_fila_notif_pc", None)
+        if fila is None:
+            fila = self._fila_notif_pc = []
+        fila.append(dados)
+        del fila[:-20]
+
+    def _descarregar_notificacoes_pc(self):
+        fila = list(getattr(self, "_fila_notif_pc", []) or [])
+        self._fila_notif_pc = []
+        for dados in fila:
+            try:
+                self.sio.emit("notificacao_pc", dados)
+            except Exception:
+                self._fila_notif_pc.append(dados)
+                return
 
     def _escolher_arquivo(self, callback):
         dialog = Gtk.FileDialog()
@@ -2423,13 +2528,94 @@ class SpookOverlay(Gtk.Application):
             elif t_imagem or ext in ("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif"):
                 bolha.append(self._imagem_midia(nome))
             else:
-                bot = Gtk.Button(label=f"\u2197 {nome}")
-                bot.add_css_class("spook-btn")
-                bot.add_css_class("spook-btn-text-sm")
-                bot.connect("clicked", lambda *_a: self._bg(lambda: self._abrir_midia_baixada(nome)))
-                bolha.append(bot)
+                bolha.append(self._arquivo_previa(nome, ext))
         bolha.append(self._rodape_msg(msg, pend))
         return bolha
+
+    _TEXTO_EXTS = {
+        "txt", "md", "log", "json", "csv", "tsv", "xml", "yaml", "yml", "ini",
+        "conf", "py", "sh", "js", "ts", "html", "css", "c", "cpp", "h", "java",
+        "kt", "rs", "go", "sql", "toml", "env",
+    }
+
+    def _arquivo_previa(self, nome, ext):
+        """Arquivo generico no chat: mostra o CONTEUDO quando da (texto, 1a
+        pagina de PDF) em vez de so um botao para abrir fora."""
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        caixa.add_css_class("spook-card")
+        carg = Gtk.Label(label="download...", xalign=0)
+        carg.add_css_class("spook-note")
+        caixa.append(carg)
+
+        def _carregar():
+            path = self._baixar_midia_http(nome) or hub_store.baixar_midia(nome)
+            if not path:
+                GLib.idle_add(lambda: carg.set_text("file unavailable"))
+                return
+            if ext in self._TEXTO_EXTS or ext == "":
+                try:
+                    texto = Path(path).read_text(errors="replace")
+                    GLib.idle_add(lambda: self._monta_arquivo_texto(caixa, carg, path, texto))
+                    return
+                except Exception:
+                    pass
+            if ext == "pdf":
+                try:
+                    import fitz
+                    with fitz.open(path) as doc:
+                        pix = doc[0].get_pixmap(matrix=fitz.Matrix(1.1, 1.1))
+                        png = pix.tobytes("png")
+                    loader = GdkPixbuf.PixbufLoader()
+                    loader.write(png)
+                    loader.close()
+                    pb = loader.get_pixbuf()
+                    GLib.idle_add(lambda: self._monta_arquivo_pdf(caixa, carg, path, pb))
+                    return
+                except Exception:
+                    pass
+            GLib.idle_add(lambda: self._monta_arquivo_botao(caixa, carg, path, nome))
+
+        self._bg(_carregar)
+        return caixa
+
+    def _monta_arquivo_texto(self, caixa, carg, path, texto):
+        linhas = (texto or "").splitlines()[:14]
+        corpo = "\n".join(linhas) or "(empty file)"
+        if len(texto.splitlines()) > 14:
+            corpo += "\n…"
+        lbl = Gtk.Label(label=corpo, xalign=0)
+        lbl.add_css_class("spook-msg-filetext")
+        lbl.set_wrap(True)
+        lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        lbl.set_selectable(True)
+        caixa.remove(carg)
+        caixa.append(lbl)
+        abrir = Gtk.Button(label="\u2197 Open externally")
+        abrir.add_css_class("spook-loc")
+        abrir.connect("clicked", lambda *_a: executar(["gio", "open", path]))
+        caixa.append(abrir)
+
+    def _monta_arquivo_pdf(self, caixa, carg, path, pb):
+        img = Gtk.Image.new_from_pixbuf(pb)
+        img.set_tooltip_text("Open PDF")
+        evt = Gtk.GestureClick()
+        evt.connect("pressed", lambda *_a: executar(["gio", "open", path]))
+        img.add_controller(evt)
+        img.set_cursor_from_name("pointer")
+        caixa.remove(carg)
+        caixa.append(img)
+        abrir = Gtk.Button(label="\u2197 Open PDF")
+        abrir.add_css_class("spook-loc")
+        abrir.connect("clicked", lambda *_a: executar(["gio", "open", path]))
+        caixa.append(abrir)
+
+    def _monta_arquivo_botao(self, caixa, carg, path, nome):
+        caixa.remove(carg)
+        bot = Gtk.Button(label=f"\u2197 {nome}")
+        bot.add_css_class("spook-btn")
+        bot.add_css_class("spook-btn-text-sm")
+        bot.connect("clicked", lambda *_a: executar(["gio", "open", path]))
+        caixa.append(bot)
 
     def _player_midia(self, nome, tipo):
         caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -2882,6 +3068,8 @@ class SpookOverlay(Gtk.Application):
                 # PAD also has an HTTP sync path; use it on connect as a
                 # fallback for the (large) pad_lista socket payload.
                 GLib.idle_add(lambda: (self.pad_mgr.sincronizar(), False)[1])
+                # Notificacoes do desktop que chegaram enquanto offline.
+                self._descarregar_notificacoes_pc()
 
             @self.sio.on("disconnect")
             def on_disconnect(reason=None):

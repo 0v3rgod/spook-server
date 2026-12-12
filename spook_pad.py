@@ -689,19 +689,23 @@ class SpookPadManager:
             self._gravar()
         return nota
 
-    def editar_local(self, nid, titulo, texto):
+    def editar_local(self, nid, titulo, texto, pasta=None):
         with self._lock:
             atual = self.notas.get(nid)
             if not atual:
                 return None
             h = _hash(texto)
             tit = (titulo or "").strip() or "untitled"
-            if h == atual.get("hash") and tit == atual.get("titulo"):
+            pst = None if pasta is None else (pasta or "").strip()[:80]
+            if h == atual.get("hash") and tit == atual.get("titulo") and (
+                    pst is None or pst == atual.get("pasta", "")):
                 return atual
             atual.update(
                 titulo=tit, texto=texto or "", hash=h, em=_agora(),
                 device=DEVICE_ID, pendente=True, removido=False, removido_em=0,
             )
+            if pst is not None:
+                atual["pasta"] = pst
             self._gravar()
             return dict(atual)
 
@@ -764,6 +768,7 @@ class SpookPadManager:
                     n_versoes=_int(remoto.get("n_versoes"), local.get("n_versoes", 0)),
                     pendente=False, base_hash=rem_hash,
                     base_texto=remoto.get("texto", ""),
+                    pasta=remoto.get("pasta", local.get("pasta", "")),
                 )
                 self._gravar()
                 return local
@@ -794,6 +799,7 @@ class SpookPadManager:
                     n_versoes=_int(remoto.get("n_versoes"), local.get("n_versoes", 0)),
                     base_hash=rem_hash, base_texto=remoto.get("texto", ""),
                     pendente=False,
+                    pasta=remoto.get("pasta", local.get("pasta", "")),
                 )
                 if remoto.get("historico"):
                     local["historico"] = remoto["historico"]
@@ -921,6 +927,7 @@ class SpookPadManager:
             corpo = {
                 "titulo": n.get("titulo", n.get("title", "")),
                 "texto": n.get("texto", ""),
+                "pasta": n.get("pasta", ""),
                 "em": _int(n.get("em"), _agora()),
                 "base_hash": n.get("base_hash", ""),
                 "device": DEVICE_ID,
@@ -3163,7 +3170,23 @@ class SpookPadManager:
             vazio.set_vexpand(True)
             self.lista_box.append(vazio)
         else:
+            # Agrupa por pasta (modelo do Obsidian): cabecalho de pasta e,
+            # dentro dela, as notas mais novas primeiro. Sem pasta vai por ultimo.
+            notas.sort(key=lambda n: (
+                ((n.get("pasta") or "~").lower()),
+                -_int(n.get("em")),
+                -_int(n.get("versao")),
+            ))
+            atual = object()
             for n in notas:
+                pasta = (n.get("pasta") or "").strip()
+                if pasta != atual:
+                    atual = pasta
+                    hdr = Gtk.Label(
+                        label=(pasta.upper() if pasta else "NO FOLDER"), xalign=0
+                    )
+                    hdr.add_css_class("pad-pasta-hdr")
+                    self.lista_box.append(hdr)
                 self.lista_box.append(self._card_nota(n))
         self._pintar_status("")
 
@@ -3297,6 +3320,12 @@ class SpookPadManager:
         self.ed_titulo.connect("changed", self._ao_digitar)
         caixa.append(self.ed_titulo)
 
+        self.ed_pasta = Gtk.Entry()
+        self.ed_pasta.add_css_class("pad-pasta")
+        self.ed_pasta.set_placeholder_text("folder (ex: Docker)")
+        self.ed_pasta.connect("changed", self._ao_digitar)
+        caixa.append(self.ed_pasta)
+
         self.ed_barra = Gtk.Box()
         self.ed_barra.set_size_request(-1, 2)
         caixa.append(self.ed_barra)
@@ -3392,6 +3421,10 @@ class SpookPadManager:
             box.remove(c)
 
         texto = self._texto_editor()
+        # Linhas da previa por indice: permite atualizar SO a linha clicada no
+        # toggle (re-renderizar tudo resetava o scroll e destruia o proprio
+        # checkbox dentro do sinal "toggled" -> gtk_widget_is_ancestor).
+        self._preview_rows = {}
         for idx, linha in enumerate(texto.split("\n")):
             t = linha.strip()
             if not t:
@@ -3428,6 +3461,7 @@ class SpookPadManager:
                     lbl.set_markup(f"<s>{GLib.markup_escape_text(item)}</s>")
                 else:
                     lbl.set_text(item)
+                self._preview_rows[idx] = (check, lbl, item)
                 row.append(lbl)
             elif t.startswith("#"):
                 nivel = len(t) - len(t.lstrip("#"))
@@ -3466,7 +3500,17 @@ class SpookPadManager:
             self._ao_digitar()
         finally:
             self._preview_guard = False
-            GLib.idle_add(self._render_previa)
+        # Atualiza SO a linha clicada: re-renderizar a previa inteira resetava
+        # o scroll para o topo e destruia o checkbox dentro do seu proprio sinal.
+        linha_ui = getattr(self, "_preview_rows", {}).get(idx)
+        if linha_ui:
+            _check, lbl, item = linha_ui
+            if done:
+                lbl.add_css_class("pad-check-done")
+                lbl.set_markup(f"<s>{GLib.markup_escape_text(item)}</s>")
+            else:
+                lbl.remove_css_class("pad-check-done")
+                lbl.set_text(item)
 
     def _tags_checkbox(self, buf):
         """Tags criadas UMA vez por buffer (create_tag a cada render vazava tags)."""
@@ -3567,9 +3611,11 @@ class SpookPadManager:
             self.ed_id = nid
             titulo = n.get("titulo") or n.get("title") or "untitled"
             texto = n.get("texto") or ""
+            pasta = n.get("pasta") or ""
         self._pintar_barra(nid)
         self._buffer_guard = True
         self.ed_titulo.set_text(titulo)
+        self.ed_pasta.set_text(pasta)
         self._set_texto_editor(texto)
         self._buffer_guard = False
         # Notes with checklists open in preview first (Obsidian-style boxes).
@@ -3607,9 +3653,14 @@ class SpookPadManager:
                 return
             titulo, texto = (n.get("titulo") or n.get("title") or ""), n.get("texto", "")
             versao, em = _int(n.get("versao"), 1), _int(n.get("em"))
+            pasta = n.get("pasta") or ""
         if self.ed_titulo.get_text() != titulo:
             self._buffer_guard = True
             self.ed_titulo.set_text(titulo)
+            self._buffer_guard = False
+        if self.ed_pasta.get_text() != pasta:
+            self._buffer_guard = True
+            self.ed_pasta.set_text(pasta)
             self._buffer_guard = False
         if self._texto_editor() != texto:
             self._set_texto_editor(texto)
@@ -3644,7 +3695,8 @@ class SpookPadManager:
         nid = self.ed_id
         titulo = self.ed_titulo.get_text()
         texto = self._texto_editor()
-        self.editar_local(nid, titulo, texto)
+        pasta = self.ed_pasta.get_text()
+        self.editar_local(nid, titulo, texto, pasta)
         self.ed_sujo = False
         self.ed_status.set_text("AUTO-SAVE…")
         threading.Thread(target=self._salvar_thread, args=(nid,), daemon=True).start()
