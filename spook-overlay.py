@@ -298,6 +298,7 @@ button.reader-row-folder { border-left-color: #FFB84D; }
 .reader-badge-epub { background: rgba(92,225,230,.14); color: #5CE1E6; }
 .reader-size { font-size: 10px; color: #8A8F98; font-family: "JetBrains Mono", monospace; }
 .reader-count { color: #5CE1E6; font-weight: 700; }
+.reader-folder-ico { color: #FFB84D; font-size: 16px; }
 .spook-err { color: #FF5C6C; }
 .spook-ip-arch { color: #9CFF57; }
 .spook-ip-umbrel { color: #5CE1E6; }

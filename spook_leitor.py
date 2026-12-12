@@ -38,9 +38,16 @@ from gi.repository import Gtk, Gdk, GLib, Pango
 
 
 def _btn_glyph(glifo, dica=""):
-    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android)."""
+    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android).
+
+    A classe vai TAMBEM no label interno: no GTK4 o tema pinta o label e a cor
+    definida no no do Button nao chega nele (icone sairia sem cor).
+    """
     b = Gtk.Button(label=glifo)
     b.add_css_class("spook-msi-btn")
+    filho = b.get_child()
+    if filho is not None:
+        filho.add_css_class("spook-msi-btn")
     if dica:
         b.set_tooltip_text(dica)
     return b
@@ -646,7 +653,7 @@ class SpookLeitorManager:
         acoes.set_row_spacing(6)
         acoes.set_column_spacing(6)
 
-        btn_abrir = _btn_glyph("\ue2c8", "Open file")
+        btn_abrir = self.app._btn_icone("\ue2c8", "OPEN FILE", horizontal=True)
         btn_abrir.add_css_class("spook-btn")
         btn_abrir.add_css_class("spook-accent")
         btn_abrir.connect("clicked", lambda _: self._escolher_arquivo_local())
@@ -846,7 +853,7 @@ class SpookLeitorManager:
         titulo.add_css_class("spook-title")
         titulo.set_hexpand(True)
         topo.append(titulo)
-        up_btn = _btn_glyph("\ue5d8", "Up")
+        up_btn = _btn_glyph("\ue5c4", "Back")
         up_btn.add_css_class("spook-btn")
         topo.append(up_btn)
         refresh_btn = _btn_glyph("\ue5d5", "Refresh")
@@ -940,7 +947,9 @@ class SpookLeitorManager:
                 row.add_css_class("reader-row")
                 row.add_css_class("reader-row-folder")
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                ic = Gtk.Label(label="📁")
+                ic = Gtk.Label(label="\ue2c7")
+                ic.add_css_class("spook-msi")
+                ic.add_css_class("reader-folder-ico")
                 box.append(ic)
                 nome = Gtk.Label(label=d.get("name") or "", xalign=0)
                 nome.set_hexpand(True)

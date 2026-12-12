@@ -34,9 +34,16 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 
 
 def _btn_glyph(glifo, dica=""):
-    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android)."""
+    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android).
+
+    A classe vai TAMBEM no label interno: no GTK4 o tema pinta o label e a cor
+    definida no no do Button nao chega nele (icone sairia sem cor).
+    """
     b = Gtk.Button(label=glifo)
     b.add_css_class("spook-msi-btn")
+    filho = b.get_child()
+    if filho is not None:
+        filho.add_css_class("spook-msi-btn")
     if dica:
         b.set_tooltip_text(dica)
     return b
