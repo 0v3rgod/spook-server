@@ -1468,13 +1468,17 @@ def pad_listar(dados=None):
         payload = {'notas': notes}
         size = len(json.dumps(payload, ensure_ascii=False))
         print(f"[PAD] pad_listar -> {len(notes)} notes ({size} bytes)", flush=True)
-        emit('pad_lista', payload)
+        # Somente para quem pediu: o payload passa de 200 KB e, no websocket do
+        # gunicorn/gevent, um frame desse tamanho trava o stream TCP (nem os
+        # pings passam) e derruba a conexao de TODOS os clientes. Cada cliente
+        # que precisa da lista pede a sua (ou usa o /pad por HTTP).
+        emit('pad_lista', payload, to=request.sid)
         print("[PAD] pad_lista emitted", flush=True)
     except Exception as e:
         print(f"[PAD] pad_listar failed: {e}", flush=True)
         traceback.print_exc()
         try:
-            emit('pad_lista', {'notas': [], 'erro': str(e)})
+            emit('pad_lista', {'notas': [], 'erro': str(e)}, to=request.sid)
         except Exception:
             pass
 
