@@ -704,29 +704,29 @@ PERFIS_SCAN = [
 ]
 
 MEDIA_COMMANDS = [
-    ("PREV", "⏮", ["playerctl", "previous"]),
-    ("PLAY", "⏯", ["playerctl", "play-pause"]),
-    ("NEXT", "⏭", ["playerctl", "next"]),
-    ("VOL-", "🔉", ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]),
-    ("VOL+", "🔊", ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"]),
+    ("PREV", "\ue045", ["playerctl", "previous"]),
+    ("PLAY", "\ue037", ["playerctl", "play-pause"]),
+    ("NEXT", "\ue044", ["playerctl", "next"]),
+    ("VOL-", "\ue04d", ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]),
+    ("VOL+", "\ue050", ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"]),
 ]
 
 NETWORK_COMMANDS = [
-    ("INTERFACES", "🌐", "ip -br addr"),
-    ("ROUTES", "🛣", "ip route"),
-    ("DNS", "🔍", "resolvectl status 2>/dev/null || cat /etc/resolv.conf"),
-    ("PORTS", "🔌", "ss -tlnp"),
-    ("TAILSCALE", "🦎", "tailscale status 2>/dev/null || echo 'tailscale not running'"),
-    ("PUBLIC IP", "🌍", "curl -s --max-time 5 https://ifconfig.me || echo 'offline'"),
+    ("INTERFACES", "\ue80b", "ip -br addr"),
+    ("ROUTES", "\ue55b", "ip route"),
+    ("DNS", "\ue8b6", "resolvectl status 2>/dev/null || cat /etc/resolv.conf"),
+    ("PORTS", "\ue335", "ss -tlnp"),
+    ("TAILSCALE", "\ue894", "tailscale status 2>/dev/null || echo 'tailscale not running'"),
+    ("PUBLIC IP", "\ue80b", "curl -s --max-time 5 https://ifconfig.me || echo 'offline'"),
 ]
 
 SYSTEM_COMMANDS = [
-    ("LOCK", "🔒", "loginctl lock-session", False),
-    ("SCREENSHOT", "📸", "grim -g '$(slurp)' /tmp/spook-screenshot.png 2>/dev/null && notify-send 'Screenshot saved' || echo 'grim not installed'", False),
-    ("RELOAD WM", "🔄", "hyprctl reload", False),
-    ("SUSPEND", "💤", "systemctl suspend", True),
-    ("REBOOT", "↻", "systemctl reboot", True),
-    ("SHUTDOWN", "⏻", "systemctl poweroff", True),
+    ("LOCK", "\ue897", "loginctl lock-session", False),
+    ("SCREENSHOT", "\ue412", "grim -g '$(slurp)' /tmp/spook-screenshot.png 2>/dev/null && notify-send 'Screenshot saved' || echo 'grim not installed'", False),
+    ("RELOAD WM", "\ue5d5", "hyprctl reload", False),
+    ("SUSPEND", "\ue8ac", "systemctl suspend", True),
+    ("REBOOT", "\ue5d5", "systemctl reboot", True),
+    ("SHUTDOWN", "\ue8ac", "systemctl poweroff", True),
 ]
 
 
@@ -776,13 +776,13 @@ class SpookOverlay(Gtk.Application):
         self.home_cel_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.home_cel_label.add_css_class("spook-loc")
         self._dados_local = {}
-        self.home_map_arch = Gtk.Button(label="OPEN ARCH MAPS ↗")
+        self.home_map_arch = self._btn_icone("\ue89e", "OPEN ARCH MAPS", horizontal=True)
         self.home_map_arch.add_css_class("spook-btn")
         self.home_map_arch.connect("clicked", lambda *_: self._abrir_mapa("arch"))
-        self.home_map_cel = Gtk.Button(label="OPEN ANDROID MAPS ↗")
+        self.home_map_cel = self._btn_icone("\ue89e", "OPEN ANDROID MAPS", horizontal=True)
         self.home_map_cel.add_css_class("spook-btn")
         self.home_map_cel.connect("clicked", lambda *_: self._abrir_mapa("celular"))
-        self.home_map_refresh = Gtk.Button(label="REFRESH")
+        self.home_map_refresh = self._btn_icone("\ue5d5", "REFRESH")
         self.home_map_refresh.add_css_class("spook-btn")
         self.home_map_refresh.connect("clicked", lambda *_: (self._atualizar_local(), self._bg(self._update_local_arch)))
         self.chat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -1217,7 +1217,7 @@ class SpookOverlay(Gtk.Application):
         scroll.set_child(lab)
         scroll.set_vexpand(True)
         box.append(scroll)
-        btn = Gtk.Button(label="CLOSE")
+        btn = self._btn_icone("\ue5cd", "CLOSE")
         btn.add_css_class("spook-btn")
         btn.add_css_class("spook-accent")
         btn.connect("clicked", lambda _: win.close())
@@ -1233,9 +1233,9 @@ class SpookOverlay(Gtk.Application):
         lab = Gtk.Label(label=msg, wrap=True)
         box.append(lab)
         row = Gtk.Box(spacing=8)
-        yes = Gtk.Button(label="EXECUTE")
+        yes = self._btn_icone("\ue037", "EXECUTE")
         yes.add_css_class("spook-err-btn")
-        no = Gtk.Button(label="CANCEL")
+        no = self._btn_icone("\ue5cd", "CANCEL")
         no.add_css_class("spook-btn")
         yes.connect("clicked", lambda _: (win.close(), on_yes()))
         no.connect("clicked", lambda _: win.close())
@@ -1692,9 +1692,9 @@ class SpookOverlay(Gtk.Application):
             ports_entry.set_placeholder_text("Ports (e.g. 22,80,443)")
             vbox.append(ports_entry)
         row = Gtk.Box(spacing=8)
-        run_btn = Gtk.Button(label="EXECUTE")
+        run_btn = self._btn_icone("\ue037", "EXECUTE")
         run_btn.add_css_class("spook-ok-btn")
-        cancel_btn = Gtk.Button(label="CANCEL")
+        cancel_btn = self._btn_icone("\ue5cd", "CANCEL")
         cancel_btn.add_css_class("spook-btn")
 
         def do_run():
@@ -1902,7 +1902,7 @@ class SpookOverlay(Gtk.Application):
         self.galeria_count_label.add_css_class("spook-gal-badge")
         self.galeria_count_label.add_css_class("spook-gal-badge-all")
         hdr.append(self.galeria_count_label)
-        refresh_btn = Gtk.Button(label="REFRESH")
+        refresh_btn = self._btn_icone("\ue5d5", "REFRESH")
         refresh_btn.add_css_class("spook-btn")
         refresh_btn.connect("clicked", lambda *_: self._carregar_galeria())
         hdr.append(refresh_btn)
@@ -1999,7 +1999,7 @@ class SpookOverlay(Gtk.Application):
         header.append(title_box)
 
         # Clear button
-        self.ia_clear_btn = Gtk.Button(label="Clear")
+        self.ia_clear_btn = self._btn_icone("\ue872", "CLEAR")
         self.ia_clear_btn.add_css_class("ia-clear-btn")
         self.ia_clear_btn.set_sensitive(False)
         self.ia_clear_btn.connect("clicked", lambda *_: self._ia_limpar())
@@ -2272,7 +2272,7 @@ class SpookOverlay(Gtk.Application):
             meta.append(lbl_sz)
             info.append(meta)
             card.append(info)
-            btn = Gtk.Button(label="\u2197")
+            btn = self._btn_icone("\ue89e", "")
             btn.add_css_class("spook-btn")
             btn.add_css_class("spook-msi-btn")
             btn.connect("clicked", lambda _, n=nome, t=tipo: self._abrir_galeria_item(n, t))
@@ -2299,7 +2299,7 @@ class SpookOverlay(Gtk.Application):
         lb = Gtk.Label(label="SPOOK AI", xalign=0)
         lb.add_css_class("spook-card-title")
         hdr.append(lb)
-        clear_btn = Gtk.Button(label="CLEAR")
+        clear_btn = self._btn_icone("\ue872", "CLEAR")
         clear_btn.add_css_class("spook-err-btn")
         clear_btn.connect("clicked", lambda *_: (self._clear(self.ai_chat_box), setattr(self, 'ai_messages', [])))
         hdr.append(clear_btn)
@@ -2316,7 +2316,7 @@ class SpookOverlay(Gtk.Application):
         self.ai_entry.set_hexpand(True)
         self.ai_entry.set_placeholder_text("Ask SPOOK...")
         self.ai_entry.connect("activate", lambda e: self._enviar_ai(e))
-        send_btn = Gtk.Button(label="SEND")
+        send_btn = self._btn_icone("\ue163", "SEND")
         send_btn.add_css_class("spook-accent")
         send_btn.connect("clicked", lambda *_: self._enviar_ai(self.ai_entry))
         input_row.append(self.ai_entry)
@@ -3355,7 +3355,7 @@ class SpookOverlay(Gtk.Application):
         lbl.add_css_class("spook-title")
         lbl.set_hexpand(True)
         hdr.append(lbl)
-        refresh = Gtk.Button(label="REFRESH")
+        refresh = self._btn_icone("\ue5d5", "REFRESH")
         refresh.add_css_class("spook-btn")
         refresh.connect("clicked", lambda *_: (self._atualizar_local(), self._bg(self._update_local_arch)))
         hdr.append(refresh)

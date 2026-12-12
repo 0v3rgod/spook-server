@@ -36,6 +36,15 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Gdk, GLib, Pango
 
+
+def _btn_glyph(glifo, dica=""):
+    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android)."""
+    b = Gtk.Button(label=glifo)
+    b.add_css_class("spook-msi-btn")
+    if dica:
+        b.set_tooltip_text(dica)
+    return b
+
 # ============================ CONFIG ============================
 
 import hub_router
@@ -637,7 +646,7 @@ class SpookLeitorManager:
         acoes.set_row_spacing(6)
         acoes.set_column_spacing(6)
 
-        btn_abrir = Gtk.Button(label="+ OPEN FILE")
+        btn_abrir = _btn_glyph("\ue2c8", "Open file")
         btn_abrir.add_css_class("spook-btn")
         btn_abrir.add_css_class("spook-accent")
         btn_abrir.connect("clicked", lambda _: self._escolher_arquivo_local())
@@ -751,7 +760,7 @@ class SpookLeitorManager:
         info_box.set_cursor_from_name("pointer")
         info_box.set_tooltip_text("Open this book")
 
-        btn_del = Gtk.Button(label="\ue92e")
+        btn_del = _btn_glyph("\ue872", "Delete")
         btn_del.add_css_class("spook-btn")
         btn_del.add_css_class("spook-msi-btn")
         btn_del.add_css_class("spook-msi-del")
@@ -837,10 +846,10 @@ class SpookLeitorManager:
         titulo.add_css_class("spook-title")
         titulo.set_hexpand(True)
         topo.append(titulo)
-        up_btn = Gtk.Button(label="↑ UP")
+        up_btn = _btn_glyph("\ue5d8", "Up")
         up_btn.add_css_class("spook-btn")
         topo.append(up_btn)
-        refresh_btn = Gtk.Button(label="REFRESH")
+        refresh_btn = _btn_glyph("\ue5d5", "Refresh")
         refresh_btn.add_css_class("spook-btn")
         topo.append(refresh_btn)
         raiz.append(topo)
@@ -871,7 +880,7 @@ class SpookLeitorManager:
 
         rodape = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         rodape.set_halign(Gtk.Align.END)
-        fechar = Gtk.Button(label="CLOSE")
+        fechar = _btn_glyph("\ue5cd", "Close")
         fechar.add_css_class("spook-btn")
         fechar.connect("clicked", lambda *_: win.close())
         rodape.append(fechar)
@@ -1057,7 +1066,7 @@ class SpookLeitorManager:
         toolbar.set_margin_bottom(6)
         linha_topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
 
-        btn_voltar = Gtk.Button(label="← LIBRARY")
+        btn_voltar = _btn_glyph("\ue5c4", "Back to library")
         btn_voltar.add_css_class("spook-btn")
         btn_voltar.connect("clicked", lambda _: self._fechar_visualizador())
         linha_topo.append(btn_voltar)
@@ -1082,33 +1091,33 @@ class SpookLeitorManager:
         controles.set_row_spacing(6)
         controles.set_column_spacing(6)
 
-        btn_ant = Gtk.Button(label="▲ PREV")
+        btn_ant = _btn_glyph("\ue5ce", "Previous page")
         btn_ant.add_css_class("spook-btn")
         btn_ant.connect("clicked", lambda _: self._pagina_anterior())
         controles.append(btn_ant)
 
-        btn_prox = Gtk.Button(label="NEXT ▼")
+        btn_prox = _btn_glyph("\ue5cf", "Next page")
         btn_prox.add_css_class("spook-btn")
         btn_prox.connect("clicked", lambda _: self._proxima_pagina())
         controles.append(btn_prox)
 
-        btn_zoom_out = Gtk.Button(label="−")
+        btn_zoom_out = _btn_glyph("\ue900", "Zoom out")
         btn_zoom_out.add_css_class("spook-btn")
         btn_zoom_out.connect("clicked", lambda _: self._alterar_zoom(-0.2))
         controles.append(btn_zoom_out)
 
-        btn_zoom_in = Gtk.Button(label="+")
+        btn_zoom_in = _btn_glyph("\ue8ff", "Zoom in")
         btn_zoom_in.add_css_class("spook-btn")
         btn_zoom_in.connect("clicked", lambda _: self._alterar_zoom(0.2))
         controles.append(btn_zoom_in)
 
-        btn_dark = Gtk.Button(label="🌙 TERMINAL")
+        btn_dark = _btn_glyph("\ue51c", "Dark theme")
         btn_dark.add_css_class("spook-btn")
         btn_dark.add_css_class("spook-ok-btn")
         btn_dark.connect("clicked", lambda b: self._toggle_modo_escuro(b))
         controles.append(btn_dark)
 
-        btn_toc = Gtk.Button(label="📖 CONTENTS")
+        btn_toc = _btn_glyph("\ue8ef", "Contents")
         btn_toc.add_css_class("spook-btn")
         btn_toc.connect("clicked", lambda _: self._abrir_sumario())
         controles.append(btn_toc)
@@ -1395,7 +1404,7 @@ class SpookLeitorManager:
     def _toggle_modo_escuro(self, botao: Optional[Gtk.Button]):
         self.modo_escuro = not self.modo_escuro
         if botao:
-            botao.set_label("🌙 TERMINAL" if self.modo_escuro else "☀️ LIGHT")
+            botao.set_label("\ue51c" if self.modo_escuro else "\ue518")
             if self.modo_escuro:
                 botao.remove_css_class("spook-btn")
                 botao.add_css_class("spook-ok-btn")
@@ -1420,7 +1429,7 @@ class SpookLeitorManager:
         box.append(entry)
 
         row = Gtk.Box(spacing=8)
-        btn_ir = Gtk.Button(label="GO")
+        btn_ir = _btn_glyph("\ue5cc", "Go")
         btn_ir.add_css_class("spook-btn")
         btn_ir.add_css_class("spook-accent")
 
@@ -1436,7 +1445,7 @@ class SpookLeitorManager:
         btn_ir.connect("clicked", lambda _: _pular())
         entry.connect("activate", lambda _: _pular())
 
-        btn_cancel = Gtk.Button(label="CANCEL")
+        btn_cancel = _btn_glyph("\ue5cd", "Cancel")
         btn_cancel.add_css_class("spook-btn")
         btn_cancel.connect("clicked", lambda _: win.close())
 
@@ -1481,7 +1490,7 @@ class SpookLeitorManager:
         scroll.set_child(lista_box)
         box.append(scroll)
 
-        btn_close = Gtk.Button(label="CLOSE")
+        btn_close = _btn_glyph("\ue5cd", "Close")
         btn_close.add_css_class("spook-btn")
         btn_close.connect("clicked", lambda _: win.close())
         box.append(btn_close)

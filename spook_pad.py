@@ -32,6 +32,15 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
+
+def _btn_glyph(glifo, dica=""):
+    """Botao com icone Material Symbols Rounded (mesmo conjunto do app Android)."""
+    b = Gtk.Button(label=glifo)
+    b.add_css_class("spook-msi-btn")
+    if dica:
+        b.set_tooltip_text(dica)
+    return b
+
 from spook_horas import SpookHorasManager
 import hub_router
 
@@ -1176,7 +1185,7 @@ class SpookPadManager:
         coluna.append(self.lbl_count)
         topo.append(coluna)
 
-        btn_add = Gtk.Button(label="+ NEW")
+        btn_add = _btn_glyph("\ue145", "New note")
         btn_add.add_css_class("spook-btn")
         btn_add.add_css_class("spook-accent")
         btn_add.set_valign(Gtk.Align.CENTER)
@@ -1184,7 +1193,7 @@ class SpookPadManager:
         topo.append(btn_add)
         self.btn_add_nota = btn_add
 
-        btn_sync = Gtk.Button(label="SYNC")
+        btn_sync = _btn_glyph("\ue627", "Sync")
         btn_sync.add_css_class("spook-btn")
         btn_sync.set_valign(Gtk.Align.CENTER)
         btn_sync.connect("clicked", lambda *_: (self.sincronizar(True), self._pintar_status("syncing…"))[1])
@@ -1300,7 +1309,7 @@ class SpookPadManager:
         self.seg_task_cal.connect("clicked", lambda *_: self._mostrar_task_vista("calendario"))
         topo.append(self.seg_task_cal)
 
-        btn_refresh = Gtk.Button(label="↻")
+        btn_refresh = _btn_glyph("\ue5d5", "Refresh")
         btn_refresh.add_css_class("spook-btn")
         btn_refresh.add_css_class("spook-btn-text-sm")
         btn_refresh.set_tooltip_text("Refresh tasks")
@@ -1321,7 +1330,7 @@ class SpookPadManager:
         self.task_entry.set_placeholder_text("new task…")
         self.task_entry.connect("activate", lambda *_: self._adicionar_tarefa())
         linha.append(self.task_entry)
-        btn_add = Gtk.Button(label="+ ADD")
+        btn_add = _btn_glyph("\ue145", "Add")
         btn_add.add_css_class("spook-btn")
         btn_add.add_css_class("spook-accent")
         btn_add.connect("clicked", lambda *_: self._adicionar_tarefa())
@@ -1749,7 +1758,7 @@ class SpookPadManager:
         # Right arrow
         btn_next = Gtk.Button()
         btn_next.add_css_class("finance-nav-btn-sm")
-        btn_next.set_child(Gtk.Label(label="▶"))
+        btn_next.set_child(_btn_glyph("\ue5cc", "Next"))
         btn_next.connect("clicked", lambda *_: self._fin_mudar_mes(1))
         header.append(btn_next)
 
@@ -2633,17 +2642,17 @@ class SpookPadManager:
         btn_box.set_margin_top(16)
 
         if editando:
-            btn_del = Gtk.Button(label="DELETE")
+            btn_del = _btn_glyph("\ue872", "Delete")
             btn_del.add_css_class("finance-btn-delete")
             btn_del.connect("clicked", lambda *_: self._confirm_delete_expense_form(expense["id"], dialog))
             btn_box.append(btn_del)
 
-        btn_cancel = Gtk.Button(label="CANCEL")
+        btn_cancel = _btn_glyph("\ue5cd", "Cancel")
         btn_cancel.add_css_class("finance-btn-cancel")
         btn_cancel.connect("clicked", lambda *_: dialog.close())
         btn_box.append(btn_cancel)
 
-        btn_save = Gtk.Button(label="SAVE")
+        btn_save = _btn_glyph("\ue161", "Save")
         btn_save.add_css_class("finance-btn-save")
         btn_save.connect("clicked", lambda *_: self._salvar_expense_form(dialog))
         btn_box.append(btn_save)
@@ -2855,7 +2864,7 @@ class SpookPadManager:
         box.set_margin_bottom(16)
         box.append(dialog)
         
-        btn_ok = Gtk.Button(label="OK")
+        btn_ok = _btn_glyph("\ue5ca", "OK")
         btn_ok.add_css_class("finance-btn-save")
         btn_ok.connect("clicked", lambda *_: self._confirm_date_picker(key, dialog, win))
         box.append(btn_ok)
@@ -3144,7 +3153,7 @@ class SpookPadManager:
         cal_btn.connect("clicked", lambda *_: self._abrir_due_date_dialog(t))
         card.append(cal_btn)
 
-        del_btn = Gtk.Button(label="DEL")
+        del_btn = _btn_glyph("\ue872", "Delete")
         del_btn.add_css_class("spook-btn")
         del_btn.add_css_class("spook-err-btn")
         del_btn.add_css_class("spook-btn-text-sm")
@@ -3176,6 +3185,33 @@ class SpookPadManager:
         notas.sort(key=lambda n: (_int(n.get("em")), _int(n.get("versao"))), reverse=True)
         return notas
 
+    def _arquivo_pastas(self):
+        return CACHE_DIR / "pastas_abertas.json"
+
+    def _carregar_pastas_abertas(self):
+        """Pastas expandidas na ultima vez. Vazio = todas retraidas."""
+        try:
+            dados = json.loads(self._arquivo_pastas().read_text(encoding="utf-8"))
+            return set(dados or [])
+        except Exception:
+            return set()
+
+    def _ao_alternar_pasta(self, pasta, aberta):
+        abertas = getattr(self, "_pastas_abertas", None)
+        if abertas is None:
+            abertas = self._pastas_abertas = set()
+        if aberta:
+            abertas.add(pasta)
+        else:
+            abertas.discard(pasta)
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            self._arquivo_pastas().write_text(
+                json.dumps(sorted(abertas)), encoding="utf-8"
+            )
+        except Exception:
+            pass
+
     def _render_lista(self):
         if self.lista_box is None:
             return
@@ -3200,9 +3236,9 @@ class SpookPadManager:
                 -_int(n.get("em")),
                 -_int(n.get("versao")),
             ))
-            fechadas = getattr(self, "_pastas_fechadas", None)
-            if fechadas is None:
-                fechadas = self._pastas_fechadas = set()
+            abertas = getattr(self, "_pastas_abertas", None)
+            if abertas is None:
+                abertas = self._pastas_abertas = self._carregar_pastas_abertas()
             grupos = {}
             ordem = []
             for n in notas:
@@ -3230,14 +3266,10 @@ class SpookPadManager:
                 qtd.add_css_class("pad-pasta-qtd")
                 cab.append(qtd)
                 exp.set_label_widget(cab)
-                exp.set_expanded(pasta not in fechadas)
+                exp.set_expanded(pasta in abertas)
                 exp.connect(
                     "notify::expanded",
-                    lambda e, _p, p=pasta: (
-                        self._pastas_fechadas.discard(p)
-                        if e.get_expanded()
-                        else self._pastas_fechadas.add(p)
-                    ),
+                    lambda e, _p, p=pasta: self._ao_alternar_pasta(p, e.get_expanded()),
                 )
                 caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
                 caixa.set_margin_top(4)
@@ -3336,7 +3368,7 @@ class SpookPadManager:
         caixa.add_css_class("spook-root")
 
         topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_voltar = Gtk.Button(label="BACK")
+        btn_voltar = _btn_glyph("\ue5c4", "Back")
         btn_voltar.add_css_class("spook-btn")
         btn_voltar.set_valign(Gtk.Align.CENTER)
         btn_voltar.connect("clicked", lambda *_: self._fechar_editor())
@@ -3353,18 +3385,18 @@ class SpookPadManager:
         coluna.append(self.ed_status)
         topo.append(coluna)
 
-        btn_hist = Gtk.Button(label="HISTORY")
+        btn_hist = _btn_glyph("\ue889", "History")
         btn_hist.add_css_class("spook-btn")
         btn_hist.connect("clicked", lambda *_: self._mostrar_historico())
         topo.append(btn_hist)
 
-        self.ed_btn_modo = Gtk.Button(label="PREVIEW")
+        self.ed_btn_modo = _btn_glyph("\ue8f4", "Preview")
         self.ed_btn_modo.add_css_class("spook-btn")
         self.ed_btn_modo.set_tooltip_text("Toggle checklist preview / raw text")
         self.ed_btn_modo.connect("clicked", lambda *_: self._alternar_modo_editor())
         topo.append(self.ed_btn_modo)
 
-        btn_apagar = Gtk.Button(label="DELETE")
+        btn_apagar = _btn_glyph("\ue872", "Delete")
         btn_apagar.add_css_class("spook-btn")
         btn_apagar.add_css_class("spook-err-btn")
         btn_apagar.connect("clicked", lambda *_: self._confirmar_apagar())
@@ -3467,7 +3499,7 @@ class SpookPadManager:
         if getattr(self, "ed_stack", None) is not None:
             self.ed_stack.set_visible_child_name("texto" if modo == "texto" else "previa")
         if getattr(self, "ed_btn_modo", None) is not None:
-            self.ed_btn_modo.set_label("PREVIEW" if modo == "texto" else "EDIT")
+            self.ed_btn_modo.set_label("\ue8f4" if modo == "texto" else "\ue3c9")
 
     def _render_previa(self):
         """Render the note as an Obsidian-style checklist preview."""
@@ -3840,7 +3872,7 @@ class SpookPadManager:
                 textos.append(lbl)
                 linha.append(textos)
                 if not v.get("atual"):
-                    btn = Gtk.Button(label="RESTORE")
+                    btn = _btn_glyph("\ue8e5", "Restore")
                     btn.add_css_class("spook-btn")
                     btn.connect("clicked", lambda _b, em=_int(v.get("em")): (restaurar(em), win.close())[1])
                     linha.append(btn)
@@ -3885,12 +3917,12 @@ class SpookPadManager:
 
         linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         linha.set_halign(Gtk.Align.END)
-        cancelar = Gtk.Button(label="CANCEL")
+        cancelar = _btn_glyph("\ue5cd", "Cancel")
         cancelar.add_css_class("spook-btn")
         cancelar.connect("clicked", lambda *_: win.close())
         linha.append(cancelar)
 
-        apagar = Gtk.Button(label="DELETE")
+        apagar = _btn_glyph("\ue872", "Delete")
         apagar.add_css_class("spook-btn")
         apagar.add_css_class("spook-err-btn")
 
@@ -4001,7 +4033,7 @@ class SpookPadManager:
 
         # Navegacao de mes
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_prev = Gtk.Button(label="←")
+        btn_prev = _btn_glyph("\ue5cb", "Previous")
         btn_prev.add_css_class("pad-fin-cal-nav")
         btn_prev.set_tooltip_text("Previous month")
         btn_prev.connect("clicked", lambda *_: self._cal_mudar_mes(-1))
