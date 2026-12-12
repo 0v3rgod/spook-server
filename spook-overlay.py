@@ -9,6 +9,7 @@ import ssl
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 import uuid
 from pathlib import Path
@@ -239,6 +240,14 @@ CSS = """
 .spook-metric-value {
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
   font-size: 11px; color: #8A8F98;
+}
+.spook-metric-key {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 11px; font-weight: 600; min-height: 18px;
+}
+.spook-metric-val {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 11px; font-weight: 500; color: #F4F1FF; min-height: 18px;
 }
 progressbar.spook-prog {
   background: transparent; background-image: none; box-shadow: none;
@@ -740,7 +749,7 @@ class SpookOverlay(Gtk.Application):
         self.umbrel_cpu_label = Gtk.Label(xalign=0)
         self.umbrel_temp_label = Gtk.Label(xalign=0)
         self.umbrel_load_label = Gtk.Label(xalign=0)
-        self._ips_visiveis = False
+        self._ips_visiveis = True
         self.stop_threads = False
         self._enviando_arquivo = False
         self.local_label = Gtk.Label(xalign=0, wrap=True)
@@ -1045,9 +1054,11 @@ class SpookOverlay(Gtk.Application):
     def _safe(self, fn):
         try:
             fn()
-        except Exception as e:
-            msg = str(e)[:80]
-            GLib.idle_add(lambda m=msg: self.arch_status_label.set_text(m))
+        except Exception:
+            # Background failures go to the journal; the ARCH label shows real
+            # metrics only (an exception used to replace its status text).
+            print("[OVERLAY] background error:", flush=True)
+            traceback.print_exc()
 
     def _baixar_midia_http(self, nome):
         try:
@@ -2822,6 +2833,12 @@ class SpookOverlay(Gtk.Application):
             @self.sio.on("connect", namespace="/ia")
             def on_ia_connect():
                 print(f"[OVERLAY] /ia namespace connected", flush=True)
+                GLib.idle_add(lambda: self._ia_atualizar_status_conexao(True))
+
+            @self.sio.on("disconnect", namespace="/ia")
+            def on_ia_disconnect():
+                print(f"[OVERLAY] /ia namespace disconnected", flush=True)
+                GLib.idle_add(lambda: self._ia_atualizar_status_conexao(False))
 
             @self.sio.on("*", namespace="/ia")
             def on_ia_catch_all(event, data):
@@ -2836,7 +2853,9 @@ class SpookOverlay(Gtk.Application):
             @self.sio.on("connect")
             def on_connect():
                 self._socket_online = True
-                # Update IA status label
+                # Header and AI label reflect the real socket state (before,
+                # the header stayed OFFLINE if presence was missed at handshake).
+                GLib.idle_add(lambda: self._atualizar_status(self._presenca_celular))
                 if hasattr(self, "ia_status_label") and self.ia_status_label:
                     GLib.idle_add(lambda: self._ia_atualizar_status_conexao(True))
                 # Request current phone presence state (relay emits celular_presenca on connect,
@@ -2846,14 +2865,67 @@ class SpookOverlay(Gtk.Application):
                 except Exception:
                     pass
                 self._bg(self._puxar_lists)
+                # PAD also has an HTTP sync path; use it on connect as a
+                # fallback for the (large) pad_lista socket payload.
+                GLib.idle_add(lambda: (self.pad_mgr.sincronizar(), False)[1])
 
             @self.sio.on("disconnect")
             def on_disconnect():
                 self._socket_online = False
+                GLib.idle_add(lambda: self._atualizar_status(False))
                 if hasattr(self, "ia_status_label") and self.ia_status_label:
                     GLib.idle_add(lambda: self._ia_atualizar_status_conexao(False))
 
             _conectar_socket()
+
+            # Manual reconnect: the client uses reconnection=False so failover
+            # can switch hubs. Without this watchdog a dropped socket (or the
+            # relay still starting at boot) left the overlay OFFLINE forever.
+            def _watchdog_socket():
+                if self.stop_threads:
+                    return False
+                if getattr(self, "_reconectando", False):
+                    return True
+                try:
+                    conectado = bool(self.sio and self.sio.connected)
+                except Exception:
+                    conectado = False
+                if conectado:
+                    return True
+                self._reconectando = True
+
+                def _tentar():
+                    try:
+                        try:
+                            if self.sio and self.sio.connected:
+                                self.sio.disconnect()
+                        except Exception:
+                            pass
+                        self.sio.connect(
+                            _hub_url(),
+                            auth=auth,
+                            wait_timeout=10,
+                            namespaces=["/", "/ia"],
+                        )
+                        self._socket_online = True
+                        # on_connect fires before the client is marked connected
+                        # here, so its _puxar_lists bails with "not connected".
+                        # Pull the lists again now that connect() has returned.
+                        self._bg(self._puxar_lists)
+                        GLib.idle_add(lambda: (self.pad_mgr.sincronizar(), False)[1])
+                    except Exception as e:
+                        self._socket_online = False
+                        print(f"[OVERLAY] reconnect failed: {e}", flush=True)
+                    finally:
+                        self._reconectando = False
+                        GLib.idle_add(
+                            lambda: self._atualizar_status(self._presenca_celular)
+                        )
+
+                threading.Thread(target=_tentar, daemon=True).start()
+                return True
+
+            GLib.timeout_add_seconds(15, _watchdog_socket)
         except Exception:
             self.sio = None
             self._socket_online = False
@@ -3186,10 +3258,12 @@ class SpookOverlay(Gtk.Application):
             k.add_css_class("spook-metric-key")
             k.add_css_class(cor_css)
             k.set_size_request(140, -1)
+            k.set_valign(Gtk.Align.CENTER)
             linha.append(k)
-            v = Gtk.Label(label="•••.•••.••.••", xalign=0)
+            v = Gtk.Label(label=ip if self._ips_visiveis else "•••.•••.••.••", xalign=0)
             v.add_css_class("spook-metric-val")
             v.set_hexpand(True)
+            v.set_valign(Gtk.Align.CENTER)
             v.set_selectable(False)
             linha.append(v)
             btn = Gtk.Button()

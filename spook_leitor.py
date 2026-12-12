@@ -806,11 +806,200 @@ class SpookLeitorManager:
         self._carregar_biblioteca()
 
     def _escolher_arquivo_local(self):
-        dialog = Gtk.FileDialog()
-        dialog.open(self.app.janela, None, lambda d, res: self._on_arquivo_escolhido(d, res))
+        """OPEN FILE now browses the Umbrel reader folder (rclone inbox)."""
+        self._abrir_navegador_remoto()
+
+    def _abrir_navegador_remoto(self, inicio="inbox"):
+        import requests
+
+        win = Gtk.Window(title="SPOOK // OPEN FILE")
+        win.set_transient_for(self.app.janela)
+        win.set_modal(True)
+        win.set_default_size(760, 620)
+
+        raiz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        raiz.add_css_class("spook-root")
+        raiz.set_margin_top(14)
+        raiz.set_margin_bottom(14)
+        raiz.set_margin_start(16)
+        raiz.set_margin_end(16)
+        win.set_child(raiz)
+
+        topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        titulo = Gtk.Label(label="OPEN FROM UMBREL", xalign=0)
+        titulo.add_css_class("spook-title")
+        titulo.set_hexpand(True)
+        topo.append(titulo)
+        up_btn = Gtk.Button(label="↑ UP")
+        up_btn.add_css_class("spook-btn")
+        topo.append(up_btn)
+        refresh_btn = Gtk.Button(label="REFRESH")
+        refresh_btn.add_css_class("spook-btn")
+        topo.append(refresh_btn)
+        raiz.append(topo)
+
+        path_lbl = Gtk.Label(label="data/reader/inbox", xalign=0)
+        path_lbl.add_css_class("pad-meta")
+        path_lbl.set_ellipsize(Pango.EllipsizeMode.START)
+        raiz.append(path_lbl)
+
+        hint = Gtk.Label(
+            label="Books synced from Google Drive land here. Pick a PDF or EPUB to add it to your shelf.",
+            xalign=0,
+        )
+        hint.add_css_class("spook-note")
+        hint.set_wrap(True)
+        raiz.append(hint)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        lista = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        scroll.set_child(lista)
+        raiz.append(scroll)
+
+        status = Gtk.Label(label="", xalign=0)
+        status.add_css_class("spook-note")
+        raiz.append(status)
+
+        rodape = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        rodape.set_halign(Gtk.Align.END)
+        fechar = Gtk.Button(label="CLOSE")
+        fechar.add_css_class("spook-btn")
+        fechar.connect("clicked", lambda *_: win.close())
+        rodape.append(fechar)
+        raiz.append(rodape)
+
+        nav = {"path": inicio or "inbox", "parent": ""}
+        carregando = {"sim": False}
+
+        def limpar():
+            while (c := lista.get_first_child()):
+                lista.remove(c)
+
+        def carregar(rel):
+            if carregando["sim"]:
+                return
+            carregando["sim"] = True
+            status.set_text("Loading…")
+            up_btn.set_sensitive(False)
+
+            def _work():
+                try:
+                    r = requests.get(
+                        f"{_get_hub_url().rstrip('/')}/leitor/navegar",
+                        params={"path": rel or "inbox"},
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        timeout=20,
+                    )
+                    r.raise_for_status()
+                    dados = r.json()
+                except Exception as e:
+                    dados = {"ok": False, "erro": str(e)}
+                GLib.idle_add(lambda: _render(dados))
+
+            threading.Thread(target=_work, daemon=True).start()
+
+        def _render(dados):
+            carregando["sim"] = False
+            limpar()
+            if not dados.get("ok"):
+                status.set_text(f"Could not list folder: {dados.get('erro') or 'unknown error'}")
+                return
+            nav["path"] = dados.get("path") or ""
+            nav["parent"] = dados.get("parent") or ""
+            path_lbl.set_text("data/reader/" + (nav["path"] or ""))
+            up_btn.set_sensitive(bool(nav["parent"]) and nav["path"] not in ("", "inbox"))
+            dirs = dados.get("dirs") or []
+            files = dados.get("files") or []
+            if not dirs and not files:
+                vazio = Gtk.Label(
+                    label="This folder is empty.\nRun the Google Drive sync or pick another folder.",
+                    xalign=0,
+                )
+                vazio.add_css_class("spook-note")
+                lista.append(vazio)
+            for d in dirs:
+                row = Gtk.Button()
+                row.add_css_class("spook-btn")
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                ic = Gtk.Label(label="📁")
+                box.append(ic)
+                nome = Gtk.Label(label=d.get("name") or "", xalign=0)
+                nome.set_hexpand(True)
+                box.append(nome)
+                row.set_child(box)
+                row.connect("clicked", lambda _b, rel=d.get("path") or "": carregar(rel))
+                lista.append(row)
+            for f in files:
+                row = Gtk.Button()
+                row.add_css_class("spook-btn")
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                ext = (f.get("ext") or "").upper()
+                tag = Gtk.Label(label=f"[{ext}]")
+                tag.add_css_class("spook-warn" if ext == "PDF" else "spook-ok")
+                box.append(tag)
+                nome = Gtk.Label(label=f.get("name") or "", xalign=0)
+                nome.set_hexpand(True)
+                nome.set_ellipsize(Pango.EllipsizeMode.END)
+                box.append(nome)
+                tam = Gtk.Label(label=formatar_tamanho(int(f.get("bytes") or 0)))
+                tam.add_css_class("pad-meta")
+                box.append(tam)
+                row.set_child(box)
+                row.connect("clicked", lambda _b, item=f: importar(item))
+                lista.append(row)
+            status.set_text(
+                f"{len(dirs)} folder(s) · {len(files)} book(s)"
+            )
+
+        def importar(item):
+            win.set_sensitive(False)
+            status.set_text(f"Importing {item.get('name') or 'book'}…")
+
+            def _work():
+                try:
+                    r = requests.post(
+                        f"{_get_hub_url().rstrip('/')}/leitor/importar",
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        json={
+                            "path": item.get("path") or "",
+                            "titulo": Path(item.get("name") or "").stem,
+                            "deviceId": DEVICE_ID,
+                        },
+                        timeout=180,
+                    )
+                    r.raise_for_status()
+                    dados = r.json()
+                    if not dados.get("ok"):
+                        raise RuntimeError(dados.get("erro") or "import failed")
+                    livro = dados.get("livro") or {}
+                except Exception as e:
+                    def _err():
+                        status.set_text(f"Import failed: {e}")
+                        win.set_sensitive(True)
+                    GLib.idle_add(_err)
+                    return
+
+                def _ok():
+                    self._upsert_ficha(livro)
+                    self._salvar_livros()
+                    self._carregar_biblioteca()
+                    self._set_status_sync(f"✓ {livro.get('titulo') or item.get('name')} added")
+                    win.close()
+                    self._abrir_livro(livro)
+
+                GLib.idle_add(_ok)
+
+            threading.Thread(target=_work, daemon=True).start()
+
+        up_btn.connect("clicked", lambda *_: carregar(nav.get("parent") or "inbox"))
+        refresh_btn.connect("clicked", lambda *_: carregar(nav.get("path") or "inbox"))
+        carregar(inicio or "inbox")
+        win.present()
 
     def _on_arquivo_escolhido(self, dialog, res):
-        """OPEN FILE: copia para ~/SpookReader/<bookId>.<ext> e publica no Hub."""
+        """Legacy local file picker kept for compatibility; prefer the remote browser."""
         try:
             f = dialog.open_finish(res)
             if not f:

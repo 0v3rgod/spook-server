@@ -24,20 +24,30 @@ FINANCE = "finance"
 ORIGEM = os.environ.get("SPOOK_ORIGEM", "arch")
 
 _DADOS = Path(os.environ.get("SPOOK_DADOS", str(Path(__file__).resolve().parent / "data")))
-_CHAT_DIR = _DADOS / Path(os.environ.get("SPOOK_CHAT_DIR", "spook_chat_local"))
-_TASKS_DIR = _DADOS / Path(os.environ.get("SPOOK_TASKS_DIR", "spook_tasks_local"))
-_TASKS_CACHE = _DADOS / Path(os.environ.get("SPOOK_TASKS_CACHE", "spook_tasks_cache.json"))
-_FINANCE_DIR = _DADOS / Path(os.environ.get("SPOOK_FINANCE_DIR", "spook_finance_local"))
-_FINANCE_CACHE = _DADOS / "spook_finance_cache.json"
-_MEDIA_DIR = Path(os.environ.get("SPOOK_MEDIA_DIR", str(_DADOS / "media")))
+# One folder per app tab. Legacy data (spook_*_local, media, livros) is
+# migrated once by the deploy script; new writes always use these paths.
+_READER_DIR = _DADOS / Path(os.environ.get("SPOOK_READER_DIR", "reader"))
+# Public alias used by relay.py and other modules.
+READER_DIR = _READER_DIR
+_CHAT_DIR = _DADOS / Path(os.environ.get("SPOOK_CHAT_DIR", "chat"))
+_TASKS_DIR = _DADOS / Path(os.environ.get("SPOOK_TASKS_DIR", "tasks"))
+_TASKS_CACHE = _TASKS_DIR / Path(os.environ.get("SPOOK_TASKS_CACHE", "cache.json"))
+_FINANCE_DIR = _DADOS / Path(os.environ.get("SPOOK_FINANCE_DIR", "finance"))
+_FINANCE_CACHE = _FINANCE_DIR / Path(os.environ.get("SPOOK_FINANCE_CACHE", "cache.json"))
+_MEDIA_DIR = Path(os.environ.get("SPOOK_MEDIA_DIR", str(_DADOS / "galeria")))
 _RELATORIOS_DIR = Path(os.environ.get("SPOOK_RELATORIOS_DIR", str(_DADOS / "relatorios")))
-LIVROS_DIR = _DADOS / "livros"
-LIVROS_ARQ_DIR = _DADOS / "livros_arquivos"
-_LOCALIZACAO_FILE = _DADOS / "localizacao.json"
+LIVROS_DIR = _READER_DIR / Path(os.environ.get("SPOOK_LIVROS_DIR", "livros"))
+LIVROS_ARQ_DIR = _READER_DIR / Path(os.environ.get("SPOOK_LIVROS_ARQ_DIR", "arquivos"))
+READING_DIR = _READER_DIR / Path(os.environ.get("SPOOK_READING_DIR", "reading"))
+LIVROS_LOCAL_DIR = _READER_DIR / Path(os.environ.get("SPOOK_LIVROS_LOCAL_DIR", "livros_local"))
+READER_INBOX_DIR = _READER_DIR / Path(os.environ.get("SPOOK_READER_INBOX", "inbox"))
+_HOME_DIR = _DADOS / Path(os.environ.get("SPOOK_HOME_DIR", "home"))
+_LOCALIZACAO_FILE = _HOME_DIR / "localizacao.json"
 _LOCALIZACAO_LOCK_PATH = "/tmp/spook_hub_localizacao.lock"
 
 for _d in (
     _DADOS,
+    _READER_DIR,
     _CHAT_DIR,
     _TASKS_DIR,
     _FINANCE_DIR,
@@ -45,6 +55,10 @@ for _d in (
     _RELATORIOS_DIR,
     LIVROS_DIR,
     LIVROS_ARQ_DIR,
+    READING_DIR,
+    LIVROS_LOCAL_DIR,
+    READER_INBOX_DIR,
+    _HOME_DIR,
 ):
     try:
         _d.mkdir(parents=True, exist_ok=True)
@@ -96,6 +110,23 @@ def _ler_msg_local(msg_id):
 
 def listar_mensagens():
     return _ler_chat_local()
+
+
+def pendentes_ids():
+    """IDs of messages not yet confirmed by the relay.
+
+    The Arch local store has no outbox (messages are sent by the relay), but
+    the overlay calls this function while rendering chat. Keeping the contract
+    avoids an AttributeError taking down the whole chat render.
+    """
+    try:
+        return {
+            m.get("id")
+            for m in _ler_chat_local()
+            if m.get("id") and m.get("pendente")
+        }
+    except Exception:
+        return set()
 
 
 def apagar_mensagem(msg_id):
@@ -1081,7 +1112,7 @@ def baixar_arquivo_livro(book_id):
     nome = (rec.get("arquivo") or {}).get("nome") or (f"{b}.{ext}" if ext else "")
     if not nome:
         return None
-    for cand in (LIVROS_ARQ_DIR / nome, _DADOS / "reading" / nome):
+    for cand in (LIVROS_ARQ_DIR / nome, READING_DIR / nome):
         if cand.exists() and cand.stat().st_size > 0:
             return cand
     return None
@@ -1160,7 +1191,7 @@ def obter_todos_livros(excluir_deviceId=None):
 def salvar_livros(device_id, livros):
     try:
         safe = "".join(c for c in str(device_id) if c.isalnum() or c in "-_")
-        snap_dir = _DADOS / "livros_local"
+        snap_dir = LIVROS_LOCAL_DIR
         snap_dir.mkdir(parents=True, exist_ok=True)
         snap = snap_dir / (safe + ".json")
         anteriores = set()

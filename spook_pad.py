@@ -99,6 +99,26 @@ CSS_PAD = """
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
   font-size: 9px; color: #8A8F98;
 }
+.pad-check { color: #5CE1E6; min-width: 22px; min-height: 22px; }
+.pad-check-txt {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 13px; color: #E7E3F5;
+}
+.pad-check-done {
+  color: #7C8A99;
+}
+.pad-preview-h {
+  font-size: 16px; font-weight: 700; color: #F4F1FF;
+  margin-top: 6px;
+}
+.pad-preview-h2 {
+  font-size: 13px; font-weight: 700; color: #FF4D9A;
+  margin-top: 4px;
+}
+.pad-preview-p {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 12px; color: #C9C4D8;
+}
 .pad-chip {
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
   font-size: 9px; font-weight: 700; border-radius: 6px; padding: 1px 6px;
@@ -1501,6 +1521,71 @@ class SpookPadManager:
         except Exception as e:
             print(f"[FINANCE] refresh failed: {e}")
 
+    # ======================================================== FINANCE HELPERS
+    # Same logic as FinanceStore.despesasNoPeriodo in Kotlin:
+    # each credit-card installment appears in the month of its dueDate.
+
+    def _finance_resolve_mes(self, expenses, inicio_ms: int, fim_ms: int):
+        """
+        Resolve all expenses/installments that fall in [inicio_ms, fim_ms).
+        Returns list of dicts with keys: expense_id, description, category,
+        installment_number, total_installments, due_date, is_paid,
+        amount, valor_do_mes, payment_method.
+        """
+        resultado = []
+        for e in expenses:
+            if e.get("removido"):
+                continue
+
+            parcelas = e.get("parcelas", [])
+            if not parcelas:
+                continue
+
+            parcelas_ativas = [p for p in parcelas if not p.get("removido", False)]
+            if not parcelas_ativas:
+                continue
+
+            # Credit card installments: each parcela appears in its dueDate month
+            parcelas_no_mes = [p for p in parcelas_ativas if inicio_ms <= p.get("dueDate", p.get("due_date", 0)) < fim_ms]
+
+            if parcelas_no_mes:
+                for p in parcelas_no_mes:
+                    resultado.append({
+                        "expense_id": e["id"],
+                        "description": e.get("title") or e.get("titulo") or e.get("description", "Expense"),
+                        "category": e.get("category", e.get("categoria", "other")),
+                        "installment_number": p.get("installment_number", 1),
+                        "total_installments": len(parcelas_ativas),
+                        "due_date": p.get("dueDate", p.get("due_date", 0)),
+                        "is_paid": p.get("paga", p.get("is_paid", False)),
+                        "amount": p.get("valor", p.get("amount", 0)),
+                        "valor_do_mes": p.get("valor", p.get("amount", 0)),
+                        "payment_method": e.get("payment_method", "pix"),
+                    })
+            elif len(parcelas_ativas) <= 1:
+                # Single installment (à vista or legacy) - fallback to purchase_date if dueDate is 0
+                p = parcelas_ativas[0]
+                due = p.get("dueDate", p.get("due_date", 0))
+                if due == 0:
+                    purchase = e.get("purchase_date", e.get("created_at", 0))
+                    if inicio_ms <= purchase < fim_mes:
+                        resultado.append({
+                            "expense_id": e["id"],
+                            "description": e.get("title") or e.get("titulo") or e.get("description", "Expense"),
+                            "category": e.get("category", e.get("categoria", "other")),
+                            "installment_number": 1,
+                            "total_installments": 1,
+                            "due_date": purchase,
+                            "is_paid": p.get("paga", p.get("is_paid", False)),
+                            "amount": p.get("valor", p.get("amount", 0)),
+                            "valor_do_mes": p.get("valor", p.get("amount", 0)),
+                            "payment_method": e.get("payment_method", "pix"),
+                        })
+
+        # Sort by due_date
+        resultado.sort(key=lambda x: x["due_date"])
+        return resultado
+
     # ================================================================ DASHBOARD RENDER
     def _render_finance_dashboard(self):
         """Render the main dashboard matching Android app."""
@@ -1528,44 +1613,36 @@ class SpookPadManager:
         meses_en = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
         self.lbl_fin_mes.set_text(f"{meses_en[mes.month - 1]} {mes.year}")
 
-        # Calculate totals
-        despesas_mes = []
-        total_mes = 0
-        a_vencer_mes = 0
-        parcelas_pendentes = []
-        categorias_totais = {}
+        # Calculate totals using new resolver (installments by dueDate month)
+        itens_mes = self._finance_resolve_mes(self.expenses, inicio_mes, fim_mes)
 
+        total_mes = sum(item["valor_do_mes"] for item in itens_mes)
+        a_vencer_mes = sum(item["valor_do_mes"] for item in itens_mes if not item["is_paid"])
+        categorias_totais = {}
+        for item in itens_mes:
+            cat = item["category"]
+            categorias_totais[cat] = categorias_totais.get(cat, 0) + item["valor_do_mes"]
+
+        # Pending installments (all unpaid, for the "upcoming" section)
+        parcelas_pendentes = []
         for exp in self.expenses:
             if exp.get("removido"):
                 continue
-            purchase_date = exp.get("purchase_date", exp.get("created_at", 0))
-            if inicio_mes <= purchase_date < fim_mes:
-                despesas_mes.append(exp)
-                total_mes += exp.get("total_amount", exp.get("total", 0))
-                # Categorias
-                cat = exp.get("category", exp.get("categoria", "other"))
-                categorias_totais[cat] = categorias_totais.get(cat, 0) + exp.get("total_amount", exp.get("total", 0))
-            
-            # Parcelas a vencer neste mês
             for p in exp.get("parcelas", []):
-                if p.get("paga"):
+                if p.get("paga") or p.get("removido"):
                     continue
-                due = p.get("dueDate") or p.get("due_date")
-                if due and inicio_mes <= due < fim_mes:
-                    a_vencer_mes += p.get("valor", p.get("amount", 0))
-                if not p.get("paga"):
-                    parcelas_pendentes.append({
-                        "expense_id": exp["id"],
-                        "expense_title": exp.get("title") or exp.get("titulo") or "Expense",
-                        "parcela": p,
-                        "expense_category": exp.get("category", exp.get("categoria", "other")),
-                    })
+                parcelas_pendentes.append({
+                    "expense_id": exp["id"],
+                    "expense_title": exp.get("title") or exp.get("titulo") or "Expense",
+                    "parcela": p,
+                    "expense_category": exp.get("category", exp.get("categoria", "other")),
+                })
 
         # Sort pending installments by due date
         parcelas_pendentes.sort(key=lambda x: x["parcela"].get("dueDate", x["parcela"].get("due_date", 0)))
 
         # Update header counts
-        self.lbl_finance_title.set_text(f"FINANCE  ·  {len(despesas_mes)} EXPENSES")
+        self.lbl_finance_title.set_text(f"FINANCE  ·  {len(itens_mes)} EXPENSES")
 
         # ---- MONTH CARD (SPENT / DUE) ----
         card_mes = self._criar_card_mes(total_mes, a_vencer_mes)
@@ -1586,11 +1663,11 @@ class SpookPadManager:
                 self.fin_dash_box.append(self._criar_card_parcela_dashboard(p))
 
         # ---- EXPENSES LIST ----
-        lbl_sec2 = Gtk.Label(label=f"EXPENSES THIS MONTH ({len(despesas_mes)})", xalign=0)
+        lbl_sec2 = Gtk.Label(label=f"EXPENSES THIS MONTH ({len(itens_mes)})", xalign=0)
         lbl_sec2.add_css_class("finance-section-title")
         self.fin_dash_box.append(lbl_sec2)
 
-        if not despesas_mes:
+        if not itens_mes:
             vazio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             vazio.add_css_class("finance-vazio")
             ic = Gtk.Label(label="\ue870")  # Icons.Filled.CreditCard
@@ -1604,8 +1681,8 @@ class SpookPadManager:
             vazio.append(t2)
             self.fin_dash_box.append(vazio)
         else:
-            for exp in despesas_mes:
-                self.fin_dash_box.append(self._criar_card_expense_dashboard(exp))
+            for item in itens_mes:
+                self.fin_dash_box.append(self._criar_card_expense_dashboard(item))
 
         # Sync status if any
         if hasattr(self, '_finance_sync_status') and self._finance_sync_status:
@@ -1802,47 +1879,81 @@ class SpookPadManager:
 
         return card
 
-    def _criar_card_expense_dashboard(self, exp):
-        """Expense card for dashboard list."""
+    def _criar_card_expense_dashboard(self, item):
+        """Expense card for dashboard list.
+        Accepts both old expense format and new resolved item format.
+        """
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         card.add_css_class("finance-expense-card")
+
+        # Detect format: new resolved items have 'valor_do_mes' and 'installment_number'
+        is_resolved = "valor_do_mes" in item
 
         # Left: description + category/date
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         left.set_hexpand(True)
 
-        title = exp.get("title") or exp.get("titulo") or exp.get("description") or "Expense"
+        # Title: use description for resolved, or title/titulo/description for old format
+        if is_resolved:
+            title = item.get("description", "Expense")
+            if item.get("total_installments", 1) > 1:
+                title = f"{title} · parcela {item.get('installment_number', 1)}/{item.get('total_installments', 1)}"
+        else:
+            title = item.get("title") or item.get("titulo") or item.get("description", "Expense")
         lbl_title = Gtk.Label(label=title, xalign=0)
         lbl_title.add_css_class("finance-expense-title")
         left.append(lbl_title)
 
-        cat = exp.get("category", exp.get("categoria", "other"))
-        purchase = exp.get("purchase_date", exp.get("created_at", 0))
+        cat = item.get("category", item.get("categoria", "other"))
+
+        # Date: due_date for resolved, purchase_date for old
+        if is_resolved:
+            date_ms = item.get("due_date", 0)
+        else:
+            date_ms = item.get("purchase_date", item.get("created_at", 0))
+
         from datetime import datetime as dt
-        date_str = dt.fromtimestamp(purchase / 1000).strftime("%m/%d/%Y") if purchase else ""
+        date_str = dt.fromtimestamp(date_ms / 1000).strftime("%m/%d/%Y") if date_ms else ""
         lbl_meta = Gtk.Label(label=f"{cat} · {date_str}", xalign=0)
         lbl_meta.add_css_class("finance-expense-meta")
         left.append(lbl_meta)
 
-        installments = exp.get("installments", 1)
-        if installments > 1:
-            inst_amt = exp.get("installment_amount", exp.get("installmentAmount", exp.get("valorParcela", 0)))
-            lbl_inst = Gtk.Label(label=f"{installments}x · {self._fmt_brl(inst_amt)}", xalign=0)
-            lbl_inst.add_css_class("finance-expense-inst")
-            left.append(lbl_inst)
+        # Installments info
+        if is_resolved:
+            total_inst = item.get("total_installments", 1)
+            if total_inst > 1:
+                inst_amt = item.get("amount", 0)
+                lbl_inst = Gtk.Label(label=f"{total_inst}x · {self._fmt_brl(inst_amt)}", xalign=0)
+                lbl_inst.add_css_class("finance-expense-inst")
+                left.append(lbl_inst)
+        else:
+            installments = item.get("installments", 1)
+            if installments > 1:
+                inst_amt = item.get("installment_amount", item.get("installmentAmount", item.get("valorParcela", 0)))
+                lbl_inst = Gtk.Label(label=f"{installments}x · {self._fmt_brl(inst_amt)}", xalign=0)
+                lbl_inst.add_css_class("finance-expense-inst")
+                left.append(lbl_inst)
 
         card.append(left)
 
-        # Right: total + sync status
+        # Right: amount + sync status
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         right.set_halign(Gtk.Align.END)
 
-        total = exp.get("total_amount", exp.get("total", 0))
-        lbl_total = Gtk.Label(label=self._fmt_brl(total), xalign=1)
+        # Amount: valor_do_mes for resolved, total_amount for old
+        if is_resolved:
+            amount = item.get("valor_do_mes", 0)
+        else:
+            amount = item.get("total_amount", item.get("total", 0))
+        lbl_total = Gtk.Label(label=self._fmt_brl(amount), xalign=1)
         lbl_total.add_css_class("finance-expense-total")
         right.append(lbl_total)
 
-        if not exp.get("synced", True):
+        if is_resolved and item.get("is_paid"):
+            lbl_paid = Gtk.Label(label="PAGO", xalign=1)
+            lbl_paid.add_css_class("finance-expense-paid")
+            right.append(lbl_paid)
+        elif not is_resolved and not item.get("synced", True):
             lbl_sync = Gtk.Label(label="pending", xalign=1)
             lbl_sync.add_css_class("finance-sync-pending")
             right.append(lbl_sync)
@@ -1850,15 +1961,19 @@ class SpookPadManager:
         card.append(right)
 
         # Delete button
+        expense_id = item.get("expense_id") or item.get("id")
         btn_del = Gtk.Button()
         btn_del.add_css_class("finance-btn-delete")
         btn_del.set_child(self._icone_msi("\ue872", "fin-ico-del"))  # Icons.Filled.Delete
-        btn_del.connect("clicked", lambda *_, eid=exp["id"]: self._confirm_delete_expense(eid))
+        btn_del.connect("clicked", lambda *_, eid=expense_id: self._confirm_delete_expense(eid))
         card.append(btn_del)
 
-        # Click to edit
-        def on_click(gesture, n_press, x, y, e=exp):
-            self._abrir_form_expense(e)
+        # Click to edit the parent expense
+        def on_click(gesture, n_press, x, y):
+            eid = item.get("expense_id") or item.get("id")
+            expense = next((x for x in getattr(self, "expenses", []) if x.get("id") == eid), None)
+            if expense:
+                self._abrir_form_expense(expense)
 
         gesture = Gtk.GestureClick()
         gesture.connect("pressed", on_click)
@@ -3163,6 +3278,12 @@ class SpookPadManager:
         btn_hist.connect("clicked", lambda *_: self._mostrar_historico())
         topo.append(btn_hist)
 
+        self.ed_btn_modo = Gtk.Button(label="PREVIEW")
+        self.ed_btn_modo.add_css_class("spook-btn")
+        self.ed_btn_modo.set_tooltip_text("Toggle checklist preview / raw text")
+        self.ed_btn_modo.connect("clicked", lambda *_: self._alternar_modo_editor())
+        topo.append(self.ed_btn_modo)
+
         btn_apagar = Gtk.Button(label="DELETE")
         btn_apagar.add_css_class("spook-btn")
         btn_apagar.add_css_class("spook-err-btn")
@@ -3200,7 +3321,25 @@ class SpookPadManager:
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_vexpand(True)
         scroll.set_child(self.ed_texto)
-        caixa.append(scroll)
+
+        self.ed_stack = Gtk.Stack()
+        self.ed_stack.set_vexpand(True)
+        self.ed_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.ed_stack.add_named(scroll, "texto")
+
+        self.ed_preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.ed_preview_box.set_margin_start(10)
+        self.ed_preview_box.set_margin_end(10)
+        self.ed_preview_box.set_margin_top(8)
+        self.ed_preview_box.set_margin_bottom(8)
+        preview_scroll = Gtk.ScrolledWindow()
+        preview_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        preview_scroll.set_vexpand(True)
+        preview_scroll.set_child(self.ed_preview_box)
+        self.ed_stack.add_named(preview_scroll, "previa")
+        self.ed_stack.set_visible_child_name("texto")
+        self.ed_modo = "texto"
+        caixa.append(self.ed_stack)
 
         self.ed_rodape = Gtk.Label(label="0L · 0P", xalign=0)
         self.ed_rodape.add_css_class("pad-meta")
@@ -3219,6 +3358,115 @@ class SpookPadManager:
             self._renderizar_checkboxes(buf)
         finally:
             self._buffer_guard = False
+        if getattr(self, "ed_modo", "texto") == "previa" and not getattr(self, "_preview_guard", False):
+            self._render_previa()
+
+    @staticmethod
+    def _tem_checklist(texto):
+        for linha in (texto or "").splitlines():
+            t = linha.strip()
+            if t.startswith(("- [ ]", "- [x]", "- [X]")):
+                return True
+        return False
+
+    def _alternar_modo_editor(self):
+        if self.ed_modo == "previa":
+            self._definir_modo_editor("texto")
+        else:
+            self._render_previa()
+            self._definir_modo_editor("previa")
+
+    def _definir_modo_editor(self, modo):
+        self.ed_modo = modo
+        if getattr(self, "ed_stack", None) is not None:
+            self.ed_stack.set_visible_child_name("texto" if modo == "texto" else "previa")
+        if getattr(self, "ed_btn_modo", None) is not None:
+            self.ed_btn_modo.set_label("PREVIEW" if modo == "texto" else "EDIT")
+
+    def _render_previa(self):
+        """Render the note as an Obsidian-style checklist preview."""
+        box = getattr(self, "ed_preview_box", None)
+        if box is None:
+            return
+        while (c := box.get_first_child()):
+            box.remove(c)
+
+        texto = self._texto_editor()
+        for idx, linha in enumerate(texto.split("\n")):
+            t = linha.strip()
+            if not t:
+                espaco = Gtk.Box()
+                espaco.set_size_request(-1, 4)
+                box.append(espaco)
+                continue
+
+            lead = len(linha) - len(linha.lstrip(" \t"))
+            indent = min(lead * 4, 32)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.set_margin_start(indent)
+
+            marker = t[:5]
+            if marker in ("- [ ]", "- [x]", "- [X]"):
+                feito = marker != "- [ ]"
+                check = Gtk.CheckButton()
+                check.set_active(feito)
+                check.add_css_class("pad-check")
+                check.connect(
+                    "toggled",
+                    lambda btn, i=idx: self._toggle_checklist_linha(i, btn.get_active()),
+                )
+                row.append(check)
+
+                item = t[5:].strip()
+                lbl = Gtk.Label(xalign=0)
+                lbl.set_wrap(True)
+                lbl.set_selectable(True)
+                lbl.set_hexpand(True)
+                lbl.add_css_class("pad-check-txt")
+                if feito:
+                    lbl.add_css_class("pad-check-done")
+                    lbl.set_markup(f"<s>{GLib.markup_escape_text(item)}</s>")
+                else:
+                    lbl.set_text(item)
+                row.append(lbl)
+            elif t.startswith("#"):
+                nivel = len(t) - len(t.lstrip("#"))
+                titulo = t.lstrip("#").strip()
+                lbl = Gtk.Label(xalign=0)
+                lbl.set_wrap(True)
+                lbl.set_selectable(True)
+                lbl.add_css_class("pad-preview-h" if nivel <= 2 else "pad-preview-h2")
+                lbl.set_text(titulo)
+                row.append(lbl)
+            else:
+                lbl = Gtk.Label(xalign=0)
+                lbl.set_wrap(True)
+                lbl.set_selectable(True)
+                lbl.add_css_class("pad-preview-p")
+                lbl.set_text(t)
+                row.append(lbl)
+            box.append(row)
+
+    def _toggle_checklist_linha(self, idx, done):
+        """Toggle one checklist line and auto-save through the normal path."""
+        if getattr(self, "_preview_guard", False):
+            return
+        self._preview_guard = True
+        try:
+            linhas = self._texto_editor().split("\n")
+            if not (0 <= idx < len(linhas)):
+                return
+            linha = linhas[idx]
+            lead = len(linha) - len(linha.lstrip(" \t"))
+            marker = linha[lead:lead + 5]
+            if marker not in ("- [ ]", "- [x]", "- [X]"):
+                return
+            linhas[idx] = linha[:lead] + ("- [x]" if done else "- [ ]") + linha[lead + 5:]
+            self._set_texto_editor("\n".join(linhas))
+            self._ao_digitar()
+        finally:
+            self._preview_guard = False
+            GLib.idle_add(self._render_previa)
 
     def _tags_checkbox(self, buf):
         """Tags criadas UMA vez por buffer (create_tag a cada render vazava tags)."""
@@ -3324,6 +3572,10 @@ class SpookPadManager:
         self.ed_titulo.set_text(titulo)
         self._set_texto_editor(texto)
         self._buffer_guard = False
+        # Notes with checklists open in preview first (Obsidian-style boxes).
+        self._definir_modo_editor("previa" if self._tem_checklist(texto) else "texto")
+        if self.ed_modo == "previa":
+            self._render_previa()
         self.ed_sujo = False
         self._atualizar_rodape()
         self.ed_status.set_text(f"v{_int(n.get('versao'), 1)} · {carimbo(_int(n.get('em')))}")
