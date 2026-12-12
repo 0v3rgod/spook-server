@@ -63,6 +63,29 @@ CSS_PAD = """
   background: #16141F; border-radius: 18px; border: 1px solid #3A3648;
   padding: 12px 16px; transition: all 140ms ease;
 }
+/* gradiente lateral como no card do PAD Android (cor da nota -> superficie) */
+.pad-card.pad-cor-0 { background-image: linear-gradient(to right, rgba(92,225,230,0.16), #16141F 55%); }
+.pad-card.pad-cor-1 { background-image: linear-gradient(to right, rgba(255,77,154,0.16), #16141F 55%); }
+.pad-card.pad-cor-2 { background-image: linear-gradient(to right, rgba(180,74,255,0.16), #16141F 55%); }
+.pad-card.pad-cor-3 { background-image: linear-gradient(to right, rgba(255,122,69,0.16), #16141F 55%); }
+.pad-card.pad-cor-4 { background-image: linear-gradient(to right, rgba(139,224,78,0.16), #16141F 55%); }
+.pad-card.pad-cor-5 { background-image: linear-gradient(to right, rgba(255,213,79,0.16), #16141F 55%); }
+.pad-card.pad-cor-6 { background-image: linear-gradient(to right, rgba(79,163,255,0.16), #16141F 55%); }
+.pad-card.pad-cor-7 { background-image: linear-gradient(to right, rgba(255,92,108,0.16), #16141F 55%); }
+.pad-pasta-exp > title { padding: 5px 2px; }
+.pad-pasta-hdr { font-size: 12px; font-weight: 800; color: #B8B4C8; letter-spacing: 1px; }
+.pad-pasta-ico { font-size: 14px; color: #5CE1E6; }
+.pad-pasta-qtd {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 10px; font-weight: 700; color: #0B0A12;
+  background: #5CE1E6; border-radius: 999px; padding: 0 7px;
+}
+entry.pad-pasta {
+  background: #12101B; border: 1px solid #2A2736; border-radius: 10px;
+  color: #5CE1E6; font-size: 11px; padding: 4px 8px;
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+}
+entry.pad-pasta:focus { border-color: #5CE1E6; }
 .pad-titulo {
   font-size: 20px; font-weight: 700; color: #9CFF57;
   letter-spacing: -0.3px;
@@ -3177,17 +3200,51 @@ class SpookPadManager:
                 -_int(n.get("em")),
                 -_int(n.get("versao")),
             ))
-            atual = object()
+            fechadas = getattr(self, "_pastas_fechadas", None)
+            if fechadas is None:
+                fechadas = self._pastas_fechadas = set()
+            grupos = {}
+            ordem = []
             for n in notas:
-                pasta = (n.get("pasta") or "").strip()
-                if pasta != atual:
-                    atual = pasta
-                    hdr = Gtk.Label(
-                        label=(pasta.upper() if pasta else "NO FOLDER"), xalign=0
-                    )
-                    hdr.add_css_class("pad-pasta-hdr")
-                    self.lista_box.append(hdr)
-                self.lista_box.append(self._card_nota(n))
+                p = (n.get("pasta") or "").strip()
+                if p not in grupos:
+                    grupos[p] = []
+                    ordem.append(p)
+                grupos[p].append(n)
+            for pasta in ordem:
+                grupo = grupos[pasta]
+                exp = Gtk.Expander()
+                exp.add_css_class("pad-pasta-exp")
+                cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                seta = Gtk.Label(label="\ue2c8" if pasta else "\ue873")
+                seta.add_css_class("pad-pasta-ico")
+                seta.add_css_class("spook-msi")
+                cab.append(seta)
+                nome = Gtk.Label(
+                    label=(pasta.upper() if pasta else "NO FOLDER"), xalign=0
+                )
+                nome.add_css_class("pad-pasta-hdr")
+                nome.set_hexpand(True)
+                cab.append(nome)
+                qtd = Gtk.Label(label=str(len(grupo)))
+                qtd.add_css_class("pad-pasta-qtd")
+                cab.append(qtd)
+                exp.set_label_widget(cab)
+                exp.set_expanded(pasta not in fechadas)
+                exp.connect(
+                    "notify::expanded",
+                    lambda e, _p, p=pasta: (
+                        self._pastas_fechadas.discard(p)
+                        if e.get_expanded()
+                        else self._pastas_fechadas.add(p)
+                    ),
+                )
+                caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                caixa.set_margin_top(4)
+                for n in grupo:
+                    caixa.append(self._card_nota(n))
+                exp.set_child(caixa)
+                self.lista_box.append(exp)
         self._pintar_status("")
 
     def _previa_markup(self, texto):
