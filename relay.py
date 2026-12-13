@@ -9,7 +9,7 @@ import os
 import hmac
 import json
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import hub_store
 import pad_store
 import horas_store
@@ -331,6 +331,8 @@ ACOES_IA_PERMITIDAS = {
     'obter_notas', 'criar_nota', 'atualizar_nota', 'apagar_nota',
     # Finanças
     'obter_financas', 'criar_expense', 'atualizar_parcela', 'apagar_expense',
+    # Web (executado no relay, sem ponte)
+    'pesquisar_web', 'abrir_link',
 }
 # Comandos que desligam/reinicializam a maquina NUNCA sao executados pela IA:
 # no app eles pedem confirmacao explicita do usuario (campo "confirmar" do
@@ -395,6 +397,109 @@ def _scans_validos():
         return {nome for itens in CATALOGO_SCANS.values() for nome, _desc in itens}
     except Exception:
         return set()
+
+
+def _texto_de_html(html, limite=6000):
+    from html.parser import HTMLParser
+
+    class _P(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.partes = []
+            self._pular = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag in ("script", "style", "noscript"):
+                self._pular += 1
+            elif tag in ("p", "br", "li", "h1", "h2", "h3", "div"):
+                self.partes.append("\n")
+
+        def handle_endtag(self, tag):
+            if tag in ("script", "style", "noscript") and self._pular:
+                self._pular -= 1
+
+        def handle_data(self, data):
+            if not self._pular and data.strip():
+                self.partes.append(data.strip())
+
+    p = _P()
+    try:
+        p.feed(html or "")
+    except Exception:
+        pass
+    return " ".join(" ".join(p.partes).split())[:limite]
+
+
+def _url_publica_ok(url):
+    """So http(s) publico: bloqueia loopback/rede local (SSRF no Umbrel)."""
+    import ipaddress
+    import socket as _sock
+    from urllib.parse import urlparse
+    u = urlparse(url or "")
+    if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+        return False
+    host = u.hostname.lower()
+    if host == "localhost" or host.endswith(".local"):
+        return False
+    try:
+        infos = _sock.getaddrinfo(host, None)
+    except Exception:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except Exception:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
+def _pesquisar_web(query):
+    import re as _re
+    import urllib.parse as _up
+    url = "https://html.duckduckgo.com/html/?q=" + _up.quote(query)
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPOOK/1.0"}, timeout=20)
+        r.raise_for_status()
+        html = r.text
+    except Exception as e:
+        return {'ok': False, 'erro': f'busca falhou: {e}'}
+    resultados = []
+    for m in _re.finditer(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, _re.S):
+        href_bruto = _up.unquote(m.group(1).replace("&amp;", "&"))
+        href = _up.parse_qs(_up.urlparse(href_bruto).query).get("uddg", [href_bruto])[0]
+        titulo = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        if href.startswith("http") and titulo:
+            resultados.append({"titulo": titulo, "url": href})
+        if len(resultados) >= 5:
+            break
+    for i, sn in enumerate(_re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', html, _re.S)[:len(resultados)]):
+        resultados[i]["resumo"] = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", "", sn)).strip()
+    if not resultados:
+        return {'ok': False, 'erro': 'nenhum resultado na busca'}
+    return {'ok': True, 'query': query, 'resultados': resultados}
+
+
+def _abrir_link(url):
+    if not _url_publica_ok(url):
+        return {'ok': False, 'erro': 'url invalida ou nao publica (acesso a rede local bloqueado)'}
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPOOK/1.0"}, timeout=25, stream=True)
+        r.raise_for_status()
+        bruto = b""
+        for chunk in r.iter_content(65536):
+            bruto += chunk
+            if len(bruto) >= 2_000_000:
+                break
+        ctype = r.headers.get("Content-Type", "")
+        if "html" in ctype or b"<html" in bruto[:500].lower():
+            texto = _texto_de_html(bruto.decode("utf-8", "replace"))
+        else:
+            texto = bruto.decode("utf-8", "replace")[:6000]
+        return {'ok': True, 'url': r.url, 'texto': texto}
+    except Exception as e:
+        return {'ok': False, 'erro': f'falha ao abrir link: {e}'}
 
 
 def _executar_tool_call(tool_call: dict, sessao_id: str) -> dict:
@@ -469,6 +574,18 @@ def _executar_tool_call(tool_call: dict, sessao_id: str) -> dict:
             return {'ok': True, 'status': 'info_solicitada'}
         except Exception as e:
             return {'ok': False, 'erro': f'falha: {e}'}
+
+    if acao == 'pesquisar_web':
+        query = str(params.get('query') or params.get('q') or '').strip()
+        if not query:
+            return {'ok': False, 'erro': 'query obrigatoria'}
+        return _pesquisar_web(query)
+
+    if acao == 'abrir_link':
+        url = str(params.get('url') or '').strip()
+        if not url:
+            return {'ok': False, 'erro': 'url obrigatoria'}
+        return _abrir_link(url)
 
     # Tasks
     if acao == 'obter_tasks':
@@ -730,6 +847,11 @@ def montar_instrucoes_ia():
     catalogo = "\n".join(linhas_scans + [""] + linhas_notebook)
     return (
         "Voce e SPOOK, assistente geral do app SPOOK. Responda em portugues, de forma clara, objetiva e util. "
+        "Se perguntarem quem voce e ou qual modelo/provedor esta usando, responda que voce e o SPOOK rodando com modelo local no Umbrel (Ollama), sem nuvem. "
+        "REGRAS DE COMPREENSAO (obedeca sempre): responda exatamente ao que foi pedido, no escopo pedido (mes, aba, periodo, alvo ou pessoa). "
+        "Se a pergunta for de um mes especifico, use somente os dados daquele mes; nunca misture meses, abas ou periodos nao pedidos. "
+        "Use os numeros e textos do [Estado atual do app] e do historico; nao invente valores, datas, conteudos ou resultados. "
+        "Se o dado nao estiver disponivel, diga que nao sabe em vez de chutar. Resposta curta e direta, sem repetir a pergunta nem listar dados nao solicitados. "
         "IMPORTANTE: responda em TEXTO SIMPLES. Nao use markdown (nada de **negrito**, #, _italico_ ou listas com -). "
         "Pode usar quebras de linha curtas para separar paragrafos. "
         "Voce pode ajudar com qualquer assunto: tecnologia, pentest, redes, Linux, programacao, e tambem com "
@@ -756,8 +878,17 @@ def montar_instrucoes_ia():
         "- criar_expense (params: titulo, payment_method, total_amount, installments_opcional, installment_amount_opcional, first_due_date_opcional, parcelas_opcional) - cria despesa\n"
         "- atualizar_parcela (params: expense_id, parcela_index, updates: {paga, paidDate, valor}) - atualiza parcela\n"
         "- apagar_expense (params: id) - apaga despesa\n"
+        "- pesquisar_web (params: query) - busca na internet e retorna titulos/links/resumos; use para informacao atual ou externa que voce nao sabe\n"
+        "- abrir_link (params: url) - baixa uma pagina http/https publica e retorna o texto dela; use quando o usuario mandar um link ou para ler um resultado da pesquisa\n"
         "Responda SO o JSON acima, sem texto extra, quando a acao for pedida. "
         "Fora de pedidos de acao, responda normalmente em texto.\n\n"
+        "Exemplos de acao (copie o formato, troque os valores):\n"
+        'Usuario: liste minhas tarefas -> SPOOK: <system>{"tool_call": {"acao": "obter_tasks", "params": {}}}</system>\n'
+        'Usuario: quanto gastei esse mes? -> SPOOK: <system>{"tool_call": {"acao": "obter_financas", "params": {}}}</system>\n'
+        'Usuario: mostre minhas notas -> SPOOK: <system>{"tool_call": {"acao": "obter_notas", "params": {}}}</system>\n'
+        'Usuario: rode o scan LIVE HOST no alvo 192.0.2.1 -> SPOOK: <system>{"tool_call": {"acao": "executar_scan", "params": {"scan": "LIVE HOST", "alvo": "192.0.2.1"}}}</system>\n'
+        'Usuario: pesquise o preco do dolar hoje -> SPOOK: <system>{"tool_call": {"acao": "pesquisar_web", "params": {"query": "preco do dolar hoje"}}}</system>\n'
+        'Usuario: abra este link https://example.com e resuma -> SPOOK: <system>{"tool_call": {"acao": "abrir_link", "params": {"url": "https://example.com"}}}</system>\n\n'
         "Catalogo de scans e comandos do app (referencia):\n"
         f"{catalogo}\n\n"
         "Wordlists no Termux (celular):\n"
@@ -842,6 +973,160 @@ def conectar_ia(auth=None):
         return True
     return False
 
+_FUSO_BR = timezone(timedelta(hours=-3))
+_MESES_PT = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho",
+             "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
+
+
+def _ano_mes_alvo(ano=None, mes=None):
+    agora = datetime.now(_FUSO_BR)
+    if ano is None and mes is None:
+        return agora.year, agora.month
+    if mes is None:
+        mes = agora.month
+    if ano is None:
+        ano = agora.year if mes <= agora.month else agora.year - 1
+    return ano, mes
+
+
+def _totais_financas_mes(despesas, ano=None, mes=None):
+    """(pago, a vencer) no mes alvo (default: mes atual em -03)."""
+    ano, mes = _ano_mes_alvo(ano, mes)
+    pago_mes = 0.0
+    vencer_mes = 0.0
+    for e in despesas or []:
+        for p in e.get('parcelas', []) or []:
+            try:
+                valor = float(p.get('valor') or 0)
+                if p.get('paidDate'):
+                    d = datetime.fromtimestamp(p['paidDate'] / 1000, tz=_FUSO_BR)
+                    if (d.year, d.month) == (ano, mes):
+                        pago_mes += valor
+                due = p.get('dueDate') or p.get('due_date')
+                if due and not p.get('paga'):
+                    d = datetime.fromtimestamp(due / 1000, tz=_FUSO_BR)
+                    if (d.year, d.month) == (ano, mes):
+                        vencer_mes += valor
+            except Exception:
+                continue
+    return pago_mes, vencer_mes
+
+
+def _total_expense_no_mes(e, ano=None, mes=None):
+    """Total da despesa com parcela paga OU vencendo no mes alvo (-03)."""
+    ano, mes = _ano_mes_alvo(ano, mes)
+    chave = f"{ano:04d}-{mes:02d}"
+    tot = 0.0
+    for p in e.get('parcelas', []) or []:
+        try:
+            valor = float(p.get('valor') or 0)
+            for ts in (p.get('paidDate'), p.get('dueDate') or p.get('due_date')):
+                if ts and datetime.fromtimestamp(ts / 1000, tz=_FUSO_BR).strftime('%Y-%m') == chave:
+                    tot += valor
+                    break
+        except Exception:
+            continue
+    return tot
+
+
+def _resumo_financas_texto(mes_alvo=None):
+    despesas = [e for e in (hub_store.listar_expenses() or []) if not e.get('removido')]
+    ano_alvo, mes_alvo = _ano_mes_alvo(None, mes_alvo)
+    pago_mes, vencer_mes = _totais_financas_mes(despesas, ano_alvo, mes_alvo)
+    nome_mes = _MESES_PT[mes_alvo - 1]
+    linhas = [
+        f"Financas em {nome_mes}: pago R$ {pago_mes:.2f}; a vencer R$ {vencer_mes:.2f}; "
+        f"{len(despesas)} despesas cadastradas no total."
+    ]
+    do_mes = sorted(
+        ((t, e) for e in despesas if (t := _total_expense_no_mes(e, ano_alvo, mes_alvo)) > 0),
+        key=lambda x: x[0], reverse=True,
+    )
+    if do_mes:
+        linhas.append(f"Maiores despesas de {nome_mes}:")
+        for t, e in do_mes[:5]:
+            linhas.append(f"- {e.get('title', 'sem titulo')}: R$ {t:.2f} ({e.get('payment_method', '')})")
+    else:
+        linhas.append(f"Nenhuma despesa em {nome_mes}.")
+    return "\n".join(linhas)
+
+
+def _resposta_dados_app(pergunta):
+    """Leitura das abas (financas/tasks/notas) sem modelo: deterministico e
+    instantaneo, porque modelo pequeno erra total e as vezes nao emite a
+    tool-call. Verbos de escrita ficam com a IA (tool_calls existentes)."""
+    import unicodedata as _ud
+    txt = ''.join(c for c in _ud.normalize('NFD', pergunta.lower()) if _ud.category(c) != 'Mn')
+    escrita = any(v in txt for v in ('criar', 'cria ', 'apaga', 'atualiza', 'registra', 'adiciona', 'lanca'))
+    if escrita:
+        return None
+    eh_financas = any(k in txt for k in ("financ", "gast", "despesas", "paguei", "falta pagar"))
+    eh_resumo = any(k in txt for k in ("resumo", "quanto", "total", "maiores", "pag", "mes"))
+    if eh_financas and eh_resumo:
+        # Mes nomeado na pergunta vence; sem mes, usa o atual.
+        mes_alvo = next((i + 1 for i, n in enumerate(_MESES_PT) if n in txt), None)
+        return _resumo_financas_texto(mes_alvo)
+    if ("tarefas" in txt or "tasks" in txt) and any(k in txt for k in ("minhas", "pendentes", "liste", "lista", "quais", "mostre")):
+        return _formatar_resultado_acao('obter_tasks', _executar_tool_call({'acao': 'obter_tasks', 'params': {}}, 'dados-app'))
+    if "notas" in txt and any(k in txt for k in ("minhas", "liste", "lista", "quais", "mostre")):
+        return _formatar_resultado_acao('obter_notas', _executar_tool_call({'acao': 'obter_notas', 'params': {}}, 'dados-app'))
+    return None
+
+
+def _contexto_app_atual():
+    """Retrato compacto do app agora (tasks/notas/financas) p/ a IA nao
+    alucinar sobre as abas. Cada bloco e isolado: falhar um nao derruba o chat."""
+    partes = []
+    try:
+        tasks = hub_store.listar_tasks() or []
+        pend = [t for t in tasks if not t.get('feito')]
+        feitas = [t for t in tasks if t.get('feito')]
+        linhas = [f"Tasks: {len(pend)} pendentes, {len(feitas)} concluidas."]
+        for t in pend[:10]:
+            due = ""
+            if t.get('due_date'):
+                due = f" (vence {datetime.fromtimestamp(t['due_date'] / 1000).strftime('%d/%m')})"
+            linhas.append(f"- pendente: {t.get('titulo', 'sem titulo')}{due}")
+        for t in feitas[-3:]:
+            linhas.append(f"- concluida: {t.get('titulo', 'sem titulo')}")
+        partes.append("\n".join(linhas))
+    except Exception:
+        pass
+    try:
+        notas = [n for n in (pad_store.listar() or []) if not n.get('removido')]
+        if notas:
+            linhas = [f"Notas: {len(notas)} ativas. Titulos recentes:"]
+            for n in notas[:8]:
+                linhas.append(f"- {n.get('titulo', 'sem titulo')}: {str(n.get('texto', ''))[:60]}")
+            partes.append("\n".join(linhas))
+    except Exception:
+        pass
+    try:
+        despesas = [e for e in (hub_store.listar_expenses() or []) if not e.get('removido')]
+        pago_mes, vencer_mes = _totais_financas_mes(despesas)
+        linhas = [
+            f"Financas: pago neste mes R$ {pago_mes:.2f}; a vencer neste mes R$ {vencer_mes:.2f}; "
+            f"{len(despesas)} despesas cadastradas."
+        ]
+        do_mes = sorted(
+            ((t, e) for e in despesas if (t := _total_expense_no_mes(e)) > 0),
+            key=lambda x: x[0], reverse=True,
+        )
+        for t, e in do_mes[:5]:
+            linhas.append(f"- {e.get('title', 'sem titulo')}: R$ {t:.2f} ({e.get('payment_method', '')})")
+        # Ultimos meses p/ responder "e no mes passado?" direto do contexto.
+        agg = datetime.now(_FUSO_BR)
+        for delta in (1, 2):
+            idx = agg.year * 12 + (agg.month - 1) - delta
+            ano2, mes2 = idx // 12, idx % 12 + 1
+            p2, v2 = _totais_financas_mes(despesas, ano2, mes2)
+            linhas.append(f"- {_MESES_PT[mes2 - 1]}/{ano2}: pago R$ {p2:.2f}; a vencer R$ {v2:.2f}")
+        partes.append("\n".join(linhas))
+    except Exception:
+        pass
+    return "\n".join(partes)
+
+
 def montar_prompt_ia(sessao_id, usuario, historico_extra=None):
     """Prompt de sistema completo: instrucoes do app + dossie do Taylor + historico."""
     mem = _load_mem(sessao_id)
@@ -862,6 +1147,12 @@ def montar_prompt_ia(sessao_id, usuario, historico_extra=None):
         system_content += "\n\n[Historico recente da conversa]:\n" + "\n".join(
             f"{'Usuario' if m['role'] == 'user' else 'SPOOK'}: {str(m.get('content', ''))[:200]}"
             for m in historico
+        )
+    app_atual = _contexto_app_atual()
+    if app_atual:
+        system_content += (
+            "\n\n[Estado atual do app - dados reais agora; use para responder sobre "
+            "tasks, notas e financas, e prefira estes dados a suposicoes]:\n" + app_atual
         )
     if historico_extra:
         for m in historico_extra:
@@ -991,7 +1282,8 @@ def _formatar_resultado_acao(acao: str, resultado: dict) -> str:
         tasks = resultado.get('tasks', [])
         if not tasks:
             return "Nenhuma task encontrada."
-        linhas = ["Tasks:"]
+        pendentes = sum(1 for t in tasks if not t.get('feito'))
+        linhas = [f"Tasks: {pendentes} pendentes de {len(tasks)} no total."]
         for t in tasks:
             status = "✓" if t.get('feito') else "○"
             due = ""
@@ -1042,11 +1334,16 @@ def _formatar_resultado_acao(acao: str, resultado: dict) -> str:
         expenses = resultado.get('expenses', [])
         if not expenses:
             return "Nenhuma despesa encontrada."
-        linhas = ["Despesas:"]
-        for e in expenses:
-            if e.get('removido'):
-                continue
-            total = sum(p.get('valor', 0) for p in e.get('parcelas', []))
+        ativas = [e for e in expenses if not e.get('removido')]
+        pago_mes, vencer_mes = _totais_financas_mes(ativas)
+        linhas = [
+            f"Financas: pago neste mes R$ {pago_mes:.2f}; a vencer neste mes R$ {vencer_mes:.2f}; "
+            f"{len(ativas)} despesas cadastradas.",
+            "",
+            "Despesas:",
+        ]
+        for e in ativas:
+            total = sum(float(p.get('valor') or 0) for p in e.get('parcelas', []) or [])
             linhas.append(f"  - {e.get('title', 'sem titulo')}: R$ {total:.2f} ({e.get('payment_method', '')})")
         return "\n".join(linhas)
 
@@ -1075,6 +1372,20 @@ def responder_chat_ia(dados):
         return
     if len(pergunta) > 4000:
         emit('chat_ia_resposta', {'ok': False, 'resposta': 'Pergunta muito longa (maximo: 4000 caracteres).'})
+        return
+
+    # 0) Leitura das abas (financas/tasks/notas) direto dos dados, sem modelo:
+    #    deterministico e instantaneo; modelo pequeno erra esses totais.
+    try:
+        dados_app = _resposta_dados_app(pergunta)
+    except Exception as erro:
+        print(f"[IA] dados-app falhou: {erro}", flush=True)
+        dados_app = None
+    if dados_app:
+        print("[IA] motor=dados-app", flush=True)
+        emit('chat_ia_resposta', {'ok': True, 'resposta': dados_app,
+                                  'sessao_id': sessao_id, 'usuario': usuario,
+                                  'motor': 'dados-app'})
         return
 
     # 1) Arch (Ollama local) atende quando a pergunta e privada ou quando
@@ -1134,6 +1445,10 @@ def responder_chat_ia(dados):
             if resultado.get('ok'):
                 if acao_nome in {'executar_comando_notebook', 'executar_scan', 'obter_info_sistema'}:
                     _vigiar_acao(sessao_id)
+                    return
+                if acao_nome in {'pesquisar_web', 'abrir_link'}:
+                    # Executado aqui no relay: continua com o modelo sintetizando o conteudo.
+                    _continuar_em_thread(sessao_id, resultado, pergunta)
                     return
                 # Acao direta: devolve resultado agora
                 _perguntas_pendentes.pop(sessao_id, None)
@@ -1627,6 +1942,10 @@ def upload():
     msg_id = request.form.get("id", "")
     tipo = request.form.get("tipo", "arquivo")
     texto = request.form.get("texto", "")
+    # Quem enviou vem no form (overlay manda from=arch); sem isso todo upload
+    # era gravado como "android" e o celular exibia como se ele tivesse enviado.
+    origem_form = (request.form.get("from") or request.form.get("origem") or "android").strip().lower()
+    origem = origem_form if origem_form in ("arch", "android") else "android"
     pasta = (request.form.get("pasta", "") or "").strip().lower()
 
     nome = os.path.basename(file.filename).replace(" ", "_")
@@ -1642,7 +1961,7 @@ def upload():
         nome = _subir_relatorio(str(caminho_final), nome)
         return {"ok": True, "filename": nome, "pasta": "relatorios"}
 
-    msg = hub_store.enviar_midia_server(msg_id, texto, "android", tipo, nome, str(caminho_final))
+    msg = hub_store.enviar_midia_server(msg_id, texto, origem, tipo, nome, str(caminho_final))
     socketio.emit("chat_nova", msg)
 
     return {"ok": True, "filename": nome}
