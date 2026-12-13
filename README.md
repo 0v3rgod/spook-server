@@ -8,6 +8,14 @@ Servidor Flask + Socket.IO que roda no notebook Arch. Funções:
 4. **Relatórios** — gera `.docx` (OOXML manual) com tema do terminal, armazenados localmente e replicados via Tailscale rsync para o Hub (Umbrel/Oracle)
 5. **Pareamento** — Ed25519 + token de sessão compartilhado com relay/app
 
+![Arquitetura do SPOOK](docs/arquitetura.png)
+
+## Overlay
+
+![Overlay GTK4 — aba IA](docs/screenshots/overlay-ia.png)
+
+O overlay é a janela sempre à mão no Arch: status do celular e do PC, chat, reader, pad e IA, além de notificações do relay.
+
 ## Componentes
 
 | Arquivo | Descrição |
@@ -24,7 +32,7 @@ Servidor Flask + Socket.IO que roda no notebook Arch. Funções:
 ## Requisitos
 
 - Python 3.14+ (Arch)
-- Tailscale ativo (para conectar aos Hubs: Umbrel 192.0.2.10:5000, Oracle 192.0.2.11:5000)
+- Tailscale ativo (para conectar aos Hubs: Umbrel `<IP_DO_UMBREL>:5000`, Oracle `<IP_DA_ORACLE>:5000`)
 - `ydotoold` rodando (`/tmp/.ydotool_socket`) para input sintético
 - Ollama (opcional, para agente local): `ollama serve` + `ollama pull qwen2.5-coder:7b`
 
@@ -160,14 +168,23 @@ O Arch devolve o resultado via `ia_executar_scan|comando|info` (namespace defaul
 
 **Comandos com `"confirmar": true` (Suspend, Shutdown, Reboot) são recusados pela IA** — o app pede confirmação na tela; a IA não consegue confirmar.
 
-## Segurança
+## Decisões de segurança
 
-- Token de pareamento em `~/.pentestlink/token_sessao.txt` (igual no relay/app)
-- `validar_conexao_socket`: `hmac.compare_digest` (tempo constante), não loga token
-- `/ia` namespace **exige token** (antes era aberto)
-- `shlex.quote(alvo)` em scans (alvo vem da IA = texto não confiável)
-- CORS restrito por `SPOOK_CORS_ORIGINS` (env)
-- Overlay passa token no connect do `/ia`
+- **Token compartilhado, nunca logado**: fica em `~/.pentestlink/token_sessao.txt` (mesmo no relay e no app); a validação usa `hmac.compare_digest` (tempo constante).
+- **`/ia` autenticado**: namespace e rotas HTTP exigem token; não há endpoint de IA aberto.
+- **Allowlist de ações**: a IA só pede scans/comandos que existem no catálogo. `shutdown`, `reboot` e `suspend` têm `"confirmar": true` e são **recusados** pela IA — a confirmação é sempre humana, no app.
+- **Dados não confiáveis**: saída de scan/rede volta ao modelo marcada como `DADO NAO CONFIAVEL`; `shlex.quote(alvo)` em todo comando e validação de alvo (IP/host/CIDR/URL).
+- **Busca web com bloqueio de SSRF**: links e IPs privados/loopback são recusados antes da requisição.
+- **CORS restrito**: `SPOOK_CORS_ORIGINS` (sem `*`) e bind apenas na interface da tailnet.
+- **Repositório sem dados pessoais**: IPs reais, caminhos de usuário, tokens e `.env` não entram no versionamento nem no README.
+- **Overlay autenticado**: passa o token no `connect` do `/ia` e não aceita conexão de fora da máquina/tailnet.
+
+Fora do escopo: comprometimento do Arch, do relay ou do token pareado. Nesses casos o atacante já tem o mesmo nível de acesso do usuário.
+
+## English summary
+
+**SPOOK Server** is the Arch-side half of the stack: a Flask + Socket.IO service that executes tool-calls from the AI (nmap/nikto/gobuster and system info), exposes commands, metrics and terminal over the tailnet, and runs a GTK4 overlay for chat, pad, reader and notifications. Media and reports are replicated to the Hub (Umbrel primary, Oracle reserve) and to Google Drive via rclone. Pairing is Ed25519-based, every socket/HTTP call needs the shared token, destructive commands are refused by the AI and confirmed by a human, and untrusted scan output is fenced before returning to the model.
+
 
 ## Hub Store (local-first, no cloud)
 
