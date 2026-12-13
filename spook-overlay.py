@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -360,12 +361,18 @@ button.spook-gal-filter-file-on  { color: #9AA4B2; border-color: #9AA4B2; backgr
 
 .spook-msg-arch {
   background: #16141F; border: 1px solid rgba(92, 225, 230, 0.45);
-  border-radius: 18px; padding: 14px 16px; margin: 4px 0;
+  border-radius: 22px; padding: 12px 16px; margin: 6px 0;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.35);
 }
 .spook-msg-phone {
   background: #211726; border: 1px solid rgba(255, 77, 154, 0.5);
-  border-radius: 18px; padding: 14px 16px; margin: 4px 0;
+  border-radius: 22px; padding: 12px 16px; margin: 6px 0;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.35);
 }
+.spook-bubble-r { border-radius: 22px 22px 6px 22px; }
+.spook-bubble-l { border-radius: 22px 22px 22px 6px; }
+.spook-bubble-mine { background: linear-gradient(90deg, rgba(255,77,154,0.32), rgba(224,64,251,0.22)); border-color: rgba(255,77,154,0.45); }
+.spook-bubble-theirs { background: #16141F; border-color: rgba(92,225,230,0.45); }
 .spook-msg-h { font-size: 11px; font-weight: 700; }
 .spook-msg-h-arch { color: #5CE1E6; }
 .spook-msg-h-phone { color: #FF4D9A; }
@@ -437,6 +444,9 @@ button.spook-tab-on {
 .spook-msi-copy { color: #FF4D9A; }
 .spook-msi-del { color: #FF5C6C; }
 .spook-msi-send { color: #FF4D9A; }
+.spook-msi-attach { color: #5CE1E6; }
+.fin-ico { font-family: "Material Symbols Rounded"; font-size: 20px; }
+.fin-ico-send { color: #0B0A12; }
 .spook-msi-inline { font-family: "Material Symbols Rounded"; }
 .spook-btn-text { font-size: 12px; font-weight: 600; }
 .spook-btn-text-sm { font-size: 11px; font-weight: 600; }
@@ -514,10 +524,21 @@ button.spook-tab-on {
     .ia-clear-btn { background: transparent; color: #FF5C6C; border: 1px solid #FF5C6C; border-radius: 8px; padding: 4px 12px; font-size: 11px; font-weight: 600; }
     .ia-clear-btn:hover { background: rgba(255, 92, 108, 0.15); }
 
-    .ia-msg-card { background: #16141F; border: 1px solid #3A3648; border-radius: 16px; padding: 12px 14px; margin: 4px 0; transition: all 140ms ease; }
+    .ia-msg-card { background: #16141F; border: 1px solid #3A3648; border-radius: 22px 22px 22px 6px; padding: 12px 16px; margin: 6px 0; box-shadow: 0 2px 10px rgba(0,0,0,0.35); transition: all 140ms ease; }
     .ia-msg-card:hover { background: #1E1C2A; border-color: #6E6A81; }
-    .ia-msg-card-user { background: rgba(255, 77, 154, 0.12); border-color: rgba(255, 77, 154, 0.3); }
-    .ia-msg-card-user:hover { background: rgba(255, 77, 154, 0.18); border-color: #FF4D9A; }
+    .ia-msg-card-user { background: linear-gradient(90deg, rgba(255,77,154,0.32), rgba(224,64,251,0.22)); border-color: rgba(255,77,154,0.35); border-radius: 22px 22px 6px 22px; }
+    .ia-msg-card-user:hover { background: linear-gradient(90deg, rgba(255,77,154,0.38), rgba(224,64,251,0.26)); border-color: #FF4D9A; }
+
+    .ia-avatar { min-width: 28px; min-height: 28px; border-radius: 14px; border: 1px solid; margin-top: 4px; }
+    .ia-avatar-ia { background: rgba(92,225,230,0.12); border-color: rgba(92,225,230,0.5); }
+    .ia-avatar-user { background: rgba(255,77,154,0.16); border-color: rgba(255,77,154,0.5); }
+    .ia-avatar-lbl { font-size: 11px; font-weight: 700; font-family: "JetBrains Mono", monospace; padding-top: 3px; }
+    .ia-avatar-lbl-ia { color: #5CE1E6; }
+    .ia-avatar-lbl-user { color: #FF4D9A; }
+    .ia-avatar-grande { min-width: 44px; min-height: 44px; border-radius: 22px; }
+    .ia-avatar-grande.ia-avatar-lbl { font-size: 16px; }
+    .ia-empty-title { font-size: 16px; font-weight: 700; color: #F4F1FF; font-family: "JetBrains Mono", monospace; }
+    .ia-empty-hint { font-size: 13px; color: #8A8F98; }
 
     .ia-msg-header { font-size: 11px; font-weight: 700; margin-bottom: 6px; }
     .ia-msg-header-user { color: #FF4D9A; }
@@ -530,8 +551,17 @@ button.spook-tab-on {
     .ia-msg-action-btn-del:hover { background: rgba(255, 92, 108, 0.15); color: #FF5C6C; }
 
     .ia-thinking { font-size: 13px; color: #B44AFF; font-style: italic; padding: 8px 12px; margin: 4px 0; }
-    .ia-input { background: #16141F; color: #F4F1FF; border: 1px solid #3A3648; border-radius: 22px; padding: 10px 16px; font-size: 13px; transition: all 140ms ease; }
-    .ia-input:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(255, 77, 154, 0.15); }
+    .ia-input-box { background: #16141F; border: 1px solid #3A3648; border-radius: 22px; padding: 6px; transition: all 140ms ease; }
+    .ia-send-btn { border-radius: 50%; min-width: 44px; min-height: 44px; padding: 0; }
+    .ia-input { background: transparent; color: #F4F1FF; border: none; padding: 8px 12px; font-size: 13px; }
+    .ia-input:focus { border: none; box-shadow: none; outline: none; }
+
+    /* Tela de tablet/celular grande centralizada nos chats: as bolhas vivem
+       so dentro dela, com borda neon do app em volta. */
+    .spook-device {
+      background: #0B0A12; border: 2px solid #FF4D9A; border-radius: 28px;
+      padding: 14px; box-shadow: 0 0 26px rgba(255,77,154,0.35), inset 0 0 18px rgba(92,225,230,0.10);
+    }
 
 notebook.spook-tabs > stack { background: #0B0A12; }
 notebook.spook-tabs > stack > * { background: transparent; }
@@ -787,6 +817,7 @@ class SpookOverlay(Gtk.Application):
         self.home_map_refresh.add_css_class("spook-btn")
         self.home_map_refresh.connect("clicked", lambda *_: (self._atualizar_local(), self._bg(self._update_local_arch)))
         self.chat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.chat_box.set_hexpand(True)
         self.chat_status_label = Gtk.Label(xalign=1, label="")
         self.chat_status_label.add_css_class("spook-note")
         self.chat_entry = None
@@ -1088,15 +1119,19 @@ class SpookOverlay(Gtk.Application):
                 token = arquivo_token.read_text().strip() or None
             cab = {"Authorization": f"Bearer {token}"} if token else {}
             req = urllib.request.Request(url, headers=cab)
-            tmp = destino.with_suffix(destino.suffix + ".dl")
+            tmp = destino.parent / (destino.name + ".dl")
             with urllib.request.urlopen(req, timeout=60) as r, open(str(tmp), "wb") as f:
                 shutil.copyfileobj(r, f)
             tmp.rename(destino)
             if destino.exists() and destino.stat().st_size > 0:
                 return str(destino)
+        except urllib.error.HTTPError as e:
+            # 404 = arquivo nao existe no hub (nao e hub morto): nao derruba
+            # o HubRouter p/ reserva por causa de uma midia faltante.
+            if e.code != 404:
+                hub_router.mark_hub_unhealthy()
         except Exception:
             hub_router.mark_hub_unhealthy()
-            pass
         return None
 
     def _abrir_midia_baixada(self, nome):
@@ -1471,6 +1506,22 @@ class SpookOverlay(Gtk.Application):
         box.append(linha_infra)
         box.append(self._card_local())
         box.set_margin_bottom(8)
+        if not PANEL_MODE:
+            # Responsivo ao tile: com a janela dividindo a tela (<1100px) os
+            # cards empilham; tela inteira voltam lado a lado. Sem isso o
+            # minimo de largura da HOME cortava a janela no tile.
+            def _ajusta_home(_c=colunas, _i=linha_infra):
+                try:
+                    w = self.janela.get_allocation().width
+                except Exception:
+                    return True
+                orient = Gtk.Orientation.VERTICAL if w < 1100 else Gtk.Orientation.HORIZONTAL
+                for bx in (_c, _i):
+                    if bx.get_orientation() != orient:
+                        print(f"[OVERLAY] home responsiva: largura={w} -> {'vertical' if orient == Gtk.Orientation.VERTICAL else 'horizontal'}", flush=True)
+                        bx.set_orientation(orient)
+                return True
+            GLib.timeout_add(500, _ajusta_home)
         GLib.timeout_add_seconds(10, self._refrescar_umbrel)
         self._bg(self._atualizar_umbrel)
         return self._scroll(box)
@@ -1848,6 +1899,9 @@ class SpookOverlay(Gtk.Application):
 
     def _hub_chat_page(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_hexpand(True)
+        box.set_margin_start(16)
+        box.set_margin_end(16)
         hdr = Gtk.Box(spacing=8)
         hdr.set_margin_top(4)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1860,12 +1914,42 @@ class SpookOverlay(Gtk.Application):
         col.append(sub)
         hdr.append(col)
         hdr.append(self.chat_status_label)
-        box.append(hdr)
+        # Tela de tablet centralizada: o chat inteiro (header+msgs+input) vive
+        # dentro desta moldura com borda neon; fora dela fica o fundo do app.
+        device = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        device.add_css_class("spook-device")
+        device.set_hexpand(True)
+        device.set_vexpand(True)
+        device.append(hdr)
+        centro = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        centro.set_hexpand(True)
+        centro.set_vexpand(True)
+        esp1 = Gtk.Box(); esp1.set_hexpand(True)
+        esp2 = Gtk.Box(); esp2.set_hexpand(True)
+        centro.append(esp1); centro.append(device); centro.append(esp2)
+        box.append(centro)
+        if not PANEL_MODE:
+            # Moldura responsiva: 600px no maximo, encolhe junto quando a
+            # janela divide a tela (senão o minimo de 600 estoura o tile).
+            def _ajusta_device_hub(_dev=device):
+                # GTK4 nao tem sinal size-allocate: polling da largura alocada.
+                try:
+                    w = centro.get_allocated_width()
+                except Exception:
+                    return True
+                if w > 0:
+                    alvo = min(600, max(260, w - 32))
+                    if getattr(_dev, "_largura_alvo", None) != alvo:
+                        _dev._largura_alvo = alvo
+                        _dev.set_size_request(alvo, -1)
+                return True
+            GLib.timeout_add(500, _ajusta_device_hub)
         chat_scroll = Gtk.ScrolledWindow()
         chat_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         chat_scroll.set_vexpand(True)
+        chat_scroll.set_hexpand(True)
         chat_scroll.set_child(self.chat_box)
-        box.append(chat_scroll)
+        device.append(chat_scroll)
         self.chat_scroll = chat_scroll
         input_row = Gtk.Box(spacing=4)
         self.chat_entry = Gtk.Entry()
@@ -1876,18 +1960,21 @@ class SpookOverlay(Gtk.Application):
         file_btn = Gtk.Button(label="\ue226")
         file_btn.add_css_class("spook-btn")
         file_btn.add_css_class("spook-msi-btn")
+        file_btn.add_css_class("spook-msi-attach")
+        self._tint_button(file_btn, "spook-msi-attach")
         file_btn.set_tooltip_text("Attach file")
         file_btn.connect("clicked", lambda *_: self._escolher_arquivo(self._upload_chat))
         send_btn = Gtk.Button(label="\ue163")
         send_btn.add_css_class("spook-btn")
         send_btn.add_css_class("spook-msi-btn")
         send_btn.add_css_class("spook-msi-send")
+        self._tint_button(send_btn, "spook-msi-send")
         send_btn.set_tooltip_text("Send")
         send_btn.connect("clicked", lambda *_: self._enviar_chat(self.chat_entry))
         input_row.append(file_btn)
         input_row.append(self.chat_entry)
         input_row.append(send_btn)
-        box.append(input_row)
+        device.append(input_row)
         return box
 
     def _hub_galeria_page(self):
@@ -1981,6 +2068,7 @@ class SpookOverlay(Gtk.Application):
         caixa.set_margin_end(16)
         caixa.set_margin_top(16)
         caixa.set_margin_bottom(16)
+        caixa.set_hexpand(True)
 
         # Header with title, connection status, and Clear button
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1993,7 +2081,7 @@ class SpookOverlay(Gtk.Application):
         titulo.add_css_class("ia-title")
         title_box.append(titulo)
 
-        self.ia_status_label = Gtk.Label(label="Online · notebook offline", xalign=0)
+        self.ia_status_label = Gtk.Label(label="notebook offline", xalign=0)
         self.ia_status_label.add_css_class("ia-status-offline")
         title_box.append(self.ia_status_label)
 
@@ -2006,7 +2094,35 @@ class SpookOverlay(Gtk.Application):
         self.ia_clear_btn.connect("clicked", lambda *_: self._ia_limpar())
         header.append(self.ia_clear_btn)
 
-        caixa.append(header)
+        # Tela de tablet centralizada (mesma moldura do chat entre dispositivos).
+        device = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        device.add_css_class("spook-device")
+        device.set_hexpand(True)
+        device.set_vexpand(True)
+        device.append(header)
+        centro = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        centro.set_hexpand(True)
+        centro.set_vexpand(True)
+        esp1 = Gtk.Box(); esp1.set_hexpand(True)
+        esp2 = Gtk.Box(); esp2.set_hexpand(True)
+        centro.append(esp1); centro.append(device); centro.append(esp2)
+        caixa.append(centro)
+        if not PANEL_MODE:
+            # Moldura responsiva: 600px no maximo, encolhe junto quando a
+            # janela divide a tela (senão o minimo de 600 estoura o tile).
+            def _ajusta_device_ia(_dev=device):
+                # GTK4 nao tem sinal size-allocate: polling da largura alocada.
+                try:
+                    w = centro.get_allocated_width()
+                except Exception:
+                    return True
+                if w > 0:
+                    alvo = min(600, max(260, w - 32))
+                    if getattr(_dev, "_largura_alvo", None) != alvo:
+                        _dev._largura_alvo = alvo
+                        _dev.set_size_request(alvo, -1)
+                return True
+            GLib.timeout_add(500, _ajusta_device_ia)
 
         # Chat area (ScrolledWindow with vertical Box for messages)
         self.ia_scrolled = Gtk.ScrolledWindow()
@@ -2015,10 +2131,11 @@ class SpookOverlay(Gtk.Application):
         self.ia_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
         self.ia_chat_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.ia_chat_box.set_hexpand(True)
         self.ia_chat_box.set_margin_top(8)
         self.ia_chat_box.set_margin_bottom(8)
         self.ia_scrolled.set_child(self.ia_chat_box)
-        caixa.append(self.ia_scrolled)
+        device.append(self.ia_scrolled)
 
         # Thinking indicator (initially hidden)
         self.ia_thinking_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -2026,10 +2143,11 @@ class SpookOverlay(Gtk.Application):
         thinking_lbl = Gtk.Label(label="SPOOK is thinking...")
         thinking_lbl.add_css_class("ia-thinking")
         self.ia_thinking_box.append(thinking_lbl)
-        caixa.append(self.ia_thinking_box)
+        device.append(self.ia_thinking_box)
 
         # Input area
         input_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        input_box.add_css_class("ia-input-box")
         self.ia_entry = Gtk.Entry()
         self.ia_entry.set_hexpand(True)
         self.ia_entry.set_placeholder_text("Ask SPOOK...")
@@ -2040,15 +2158,17 @@ class SpookOverlay(Gtk.Application):
         self.ia_send_btn = Gtk.Button()
         self.ia_send_btn.add_css_class("spook-btn")
         self.ia_send_btn.add_css_class("spook-accent")
-        self.ia_send_btn.set_child(self._icone_msi("\ue145", "fin-ico-add"))
+        self.ia_send_btn.add_css_class("ia-send-btn")
+        self.ia_send_btn.set_child(self._icone_msi("\ue163", "fin-ico-send"))
         self.ia_send_btn.connect("clicked", lambda *_: self._ia_enviar())
         input_box.append(self.ia_send_btn)
 
-        caixa.append(input_box)
+        device.append(input_box)
 
         # Initialize message list and loading state
         self.ia_mensagens = []  # list of dicts: {"texto": str, "usuario": bool}
         self.ia_carregando = False
+        self._ia_render_mensagens()
 
         return caixa
 
@@ -2097,24 +2217,80 @@ class SpookOverlay(Gtk.Application):
             self.ia_chat_box.remove(child)
             child = next_child
 
+        if not self.ia_mensagens and not self.ia_carregando:
+            vazio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            vazio.set_halign(Gtk.Align.CENTER)
+            vazio.set_margin_top(56)
+            av_vazio = Gtk.Label(label="S")
+            av_vazio.add_css_class("ia-avatar")
+            av_vazio.add_css_class("ia-avatar-grande")
+            av_vazio.add_css_class("ia-avatar-ia")
+            av_vazio.add_css_class("ia-avatar-lbl")
+            av_vazio.add_css_class("ia-avatar-lbl-ia")
+            av_vazio.set_halign(Gtk.Align.CENTER)
+            av_vazio.set_size_request(44, 44)
+            av_vazio.set_xalign(0.5)
+            av_vazio.set_yalign(0.5)
+            lbl_tit_vazio = Gtk.Label(label="SPOOK IA")
+            lbl_tit_vazio.add_css_class("ia-empty-title")
+            lbl_hint_vazio = Gtk.Label(label="Mande uma pergunta para comecar.")
+            lbl_hint_vazio.add_css_class("ia-empty-hint")
+            vazio.append(av_vazio)
+            vazio.append(lbl_tit_vazio)
+            vazio.append(lbl_hint_vazio)
+            self.ia_chat_box.append(vazio)
+
         for idx, msg in enumerate(self.ia_mensagens):
             self._ia_adicionar_mensagem_card(msg["texto"], msg["usuario"], idx)
 
         # Add thinking indicator as a "message" if loading
         if self.ia_carregando:
+            linha_think = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            linha_think.set_halign(Gtk.Align.START)
+            linha_think.set_margin_end(110)
+            av_think = Gtk.Label(label="S")
+            av_think.add_css_class("ia-avatar")
+            av_think.add_css_class("ia-avatar-ia")
+            av_think.add_css_class("ia-avatar-lbl")
+            av_think.add_css_class("ia-avatar-lbl-ia")
+            av_think.set_valign(Gtk.Align.START)
+            av_think.set_size_request(28, 28)
+            av_think.set_xalign(0.5)
+            av_think.set_yalign(0.5)
             thinking_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             thinking_box.add_css_class("ia-msg-card")
+            thinking_box.set_hexpand(True)
             thinking_lbl = Gtk.Label(label="SPOOK is thinking...")
             thinking_lbl.add_css_class("ia-thinking")
             thinking_box.append(thinking_lbl)
-            self.ia_chat_box.append(thinking_box)
+            linha_think.append(av_think)
+            linha_think.append(thinking_box)
+            self.ia_chat_box.append(linha_think)
 
     def _ia_adicionar_mensagem_card(self, texto, usuario, idx):
         """Add a single message as a card with header (YOU/SPOOK), copy/delete actions, and text."""
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         card.add_css_class("ia-msg-card")
+        card.set_hexpand(True)
         if usuario:
             card.add_css_class("ia-msg-card-user")
+
+        avatar = Gtk.Label(label="Y" if usuario else "S")
+        avatar.add_css_class("ia-avatar")
+        avatar.add_css_class("ia-avatar-lbl")
+        avatar.add_css_class("ia-avatar-user" if usuario else "ia-avatar-ia")
+        avatar.add_css_class("ia-avatar-lbl-user" if usuario else "ia-avatar-lbl-ia")
+        avatar.set_valign(Gtk.Align.START)
+        avatar.set_size_request(28, 28)
+        avatar.set_xalign(0.5)
+        avatar.set_yalign(0.5)
+
+        linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        linha.set_halign(Gtk.Align.END if usuario else Gtk.Align.START)
+        if usuario:
+            linha.set_margin_start(110)
+        else:
+            linha.set_margin_end(110)
 
         # Header row: label (YOU/SPOOK) + actions (copy, delete)
         header_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -2153,11 +2329,17 @@ class SpookOverlay(Gtk.Application):
         lbl_text = Gtk.Label(label=texto, xalign=0, wrap=True)
         lbl_text.add_css_class("ia-msg-text")
         lbl_text.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        lbl_text.set_max_width_chars(80)
+        lbl_text.set_max_width_chars(72)
         lbl_text.set_selectable(True)
         card.append(lbl_text)
 
-        self.ia_chat_box.append(card)
+        if usuario:
+            linha.append(card)
+            linha.append(avatar)
+        else:
+            linha.append(avatar)
+            linha.append(card)
+        self.ia_chat_box.append(linha)
 
     def _ia_apagar_mensagem(self, idx):
         """Delete a message by index."""
@@ -2211,11 +2393,11 @@ class SpookOverlay(Gtk.Application):
         if not hasattr(self, "ia_status_label") or not self.ia_status_label:
             return
         if online:
-            self.ia_status_label.set_text("Online · notebook connected")
+            self.ia_status_label.set_text("notebook conectado")
             self.ia_status_label.remove_css_class("ia-status-offline")
             self.ia_status_label.add_css_class("ia-status-online")
         else:
-            self.ia_status_label.set_text("Online · notebook offline")
+            self.ia_status_label.set_text("notebook offline")
             self.ia_status_label.remove_css_class("ia-status-online")
             self.ia_status_label.add_css_class("ia-status-offline")
 
@@ -2330,10 +2512,36 @@ class SpookOverlay(Gtk.Application):
         if not texto:
             return
         entry.set_text("")
-        if self._socket_online:
-            self.sio.emit("chat_enviar", {"id": str(uuid.uuid4()), "texto": texto, "from": "arch"})
-        else:
-            self._bg(lambda: (hub_store.enviar_texto(texto), self._refresh_chat()))
+        # Otimista: mostra ja (o eco do relay deduplica pelo mesmo id). Sem
+        # isso, qualquer perda do eco (failover/desconexao) fazia a propria
+        # mensagem sumir do chat do Arch ate o proximo chat_listar.
+        mid = str(uuid.uuid4())
+        self._chat_msgs[mid] = {
+            "id": mid, "ts": int(time.time() * 1000), "from": "arch",
+            "tipo": "texto", "texto": texto, "arquivo": "",
+        }
+        self._refresh_chat(force_scroll=True)
+        payload = {"id": mid, "texto": texto, "from": "arch"}
+        try:
+            conectado = bool(self.sio and self.sio.connected)
+        except Exception:
+            conectado = False
+        if self._socket_online and conectado:
+            try:
+                self.sio.emit("chat_enviar", payload)
+                return
+            except Exception:
+                pass  # caiu no meio do envio: fila abaixo reenvia no reconnect
+        if not self._socket_online and not conectado:
+            self._bg(lambda: (hub_store.enviar_texto_id(texto, origem="arch", msg_id=mid), self._refresh_chat()))
+            return
+        # Socket morto no meio do envio: fila p/ flush no on_connect (o relay
+        # deduplica por id se o emit tiver chegado antes da queda).
+        fila = getattr(self, "_chat_fila_envio", None)
+        if fila is None:
+            fila = self._chat_fila_envio = []
+        fila.append(payload)
+        print(f"[OVERLAY] chat_enviar em fila (socket caiu): {mid}", flush=True)
 
     def _upload_chat(self, path):
         if getattr(self, "_enviando_arquivo", False):
@@ -2343,19 +2551,38 @@ class SpookOverlay(Gtk.Application):
         nome = path.rsplit("/", 1)[-1]
         GLib.idle_add(lambda: self._flash_chat(f"SENDING {nome}..."))
 
+        mid = str(uuid.uuid4())
+
         def _env():
+            ok = False
             try:
                 if self._socket_online:
-                    self._upload_relay(path, nome)
+                    self._upload_relay(path, nome, mid)
+                    # Otimista pos-upload: o relay emite chat_nova, mas se o
+                    # eco se perder (failover) a bolha some igual ao texto.
+                    self._chat_msgs[mid] = {
+                        "id": mid, "ts": int(time.time() * 1000), "from": "arch",
+                        "tipo": "arquivo", "texto": "",
+                        "arquivo": f"media/{nome.replace(' ', '_')}",
+                    }
                 else:
-                    hub_store.enviar_arquivo(path, tipo="arquivo")
+                    msg_local = hub_store.enviar_arquivo(path, tipo="arquivo", msg_id=mid)
+                    if msg_local.get("id"):
+                        self._chat_msgs[msg_local["id"]] = msg_local
+                ok = True
+            except Exception:
+                ok = False
             finally:
                 self._enviando_arquivo = False
-                GLib.idle_add(lambda: (self._flash_chat(f"FILE SENT ✓ {nome}"), self._refresh_chat()))
+                GLib.idle_add(lambda: (
+                    self._flash_chat(f"FILE SENT ✓ {nome}") if ok else self._flash_chat(f"FILE FAILED {nome}"),
+                    self._refresh_chat(force_scroll=True),
+                    False,
+                )[-1])
 
         self._bg(_env)
 
-    def _upload_relay(self, path, nome):
+    def _upload_relay(self, path, nome, msg_id=None):
         token = None
         try:
             arquivo_token = Path.home() / ".pentestlink" / "token_sessao.txt"
@@ -2367,7 +2594,7 @@ class SpookOverlay(Gtk.Application):
         with open(path, "rb") as f:
             dados = f.read()
         corpo = b""
-        corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="id"\r\n\r\n{str(uuid.uuid4())}\r\n'.encode()
+        corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="id"\r\n\r\n{msg_id or str(uuid.uuid4())}\r\n'.encode()
         corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="from"\r\n\r\narch\r\n'.encode()
         corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="tipo"\r\n\r\narquivo\r\n'.encode()
         corpo += f'--{boundary}\r\nContent-Disposition: form-data; name="texto"\r\n\r\n\r\n'.encode()
@@ -2498,11 +2725,23 @@ class SpookOverlay(Gtk.Application):
         bolha = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         if quem == 'ARCH':
             bolha.add_css_class("spook-msg-arch")
+            bolha.add_css_class("spook-bubble-r")
+            bolha.add_css_class("spook-bubble-mine")
+            bolha.set_halign(Gtk.Align.END)
+            bolha.set_margin_start(110)
         elif quem == 'POCO':
             bolha.add_css_class("spook-msg-phone")
+            bolha.add_css_class("spook-bubble-l")
+            bolha.add_css_class("spook-bubble-theirs")
+            bolha.set_halign(Gtk.Align.START)
+            bolha.set_margin_end(110)
         else:
             bolha.add_css_class("spook-msg-arch")
-        bolha.set_hexpand(True)
+            bolha.add_css_class("spook-bubble-l")
+            bolha.add_css_class("spook-bubble-theirs")
+            bolha.set_halign(Gtk.Align.START)
+            bolha.set_margin_end(110)
+        bolha.set_hexpand(False)
         cab = Gtk.Label(label=f"{quem} · {ts}", xalign=0)
         cab.add_css_class("spook-note")
         cab.add_css_class("spook-msg-h")
@@ -2516,6 +2755,7 @@ class SpookOverlay(Gtk.Application):
         if texto:
             lab = Gtk.Label(label=texto, xalign=0, wrap=True)
             lab.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            lab.set_max_width_chars(72)
             lab.add_css_class("spook-msg-txt")
             bolha.append(lab)
         if arq:
@@ -2597,7 +2837,12 @@ class SpookOverlay(Gtk.Application):
         caixa.append(abrir)
 
     def _monta_arquivo_pdf(self, caixa, carg, path, pb):
-        img = Gtk.Image.new_from_pixbuf(pb)
+        # Pagina em tamanho real estoura a bolha: reduz p/ 360px.
+        if pb.get_width() > 360:
+            pb = pb.scale_simple(360, max(1, int(360 * pb.get_height() / pb.get_width())), GdkPixbuf.InterpType.BILINEAR)
+        img = Gtk.Picture.new_for_pixbuf(pb)
+        img.set_can_shrink(True)
+        img.set_content_fit(Gtk.ContentFit.CONTAIN)
         img.set_tooltip_text("Open PDF")
         evt = Gtk.GestureClick()
         evt.connect("pressed", lambda *_a: executar(["gio", "open", path]))
@@ -2641,11 +2886,11 @@ class SpookOverlay(Gtk.Application):
             if tipo == "video":
                 video = Gtk.Video()
                 video.set_media_stream(mfile)
-                video.set_size_request(440, 280)
+                video.set_hexpand(True)
                 caixa.append(video)
             controles = Gtk.MediaControls()
             controles.set_media_stream(mfile)
-            controles.set_size_request(440, 40)
+            controles.set_hexpand(True)
             caixa.append(controles)
             abrir = Gtk.Button(label="\u2197 Open externally")
             abrir.add_css_class("spook-loc")
@@ -2679,9 +2924,22 @@ class SpookOverlay(Gtk.Application):
                 GLib.idle_add(lambda: carg.set_text("media unavailable"))
                 return
             try:
-                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 440, 440, True, GdkPixbuf.InterpType.BILINEAR)
-                img = Gtk.Image.new_from_pixbuf(pb)
-                GLib.idle_add(lambda: (caixa.remove(carg), caixa.append(img)))
+                # Sem InterpType: este PyGObject nao aceita o 5o argumento e
+                # TODA imagem caia no except ("image unavailable").
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 360, 360, True)
+                # GtkPicture (GTK4): new_from_pixbuf e deprecado e o widget
+                # pode nao pintar; Picture com content-fit contem na bolha.
+                img = Gtk.Picture.new_for_pixbuf(pb)
+                img.set_can_shrink(True)
+                img.set_content_fit(Gtk.ContentFit.CONTAIN)
+
+                def _mostrar():
+                    if carg.get_parent() is caixa:
+                        caixa.remove(carg)
+                    caixa.append(img)
+                    return False
+
+                GLib.idle_add(_mostrar)
             except Exception:
                 GLib.idle_add(lambda: carg.set_text("image unavailable"))
 
@@ -2779,9 +3037,9 @@ class SpookOverlay(Gtk.Application):
         self._chat_last_draw = fp
         self._clear(self.chat_box)
         for msg in msgs[-60:]:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            row.append(self._render_msg(msg, msg.get("id") in ids_pendentes))
-            self.chat_box.append(row)
+            # Bolha filha direta da coluna vertical: so assim o halign
+            # END/START encosta cada pessoa no seu lado da tela.
+            self.chat_box.append(self._render_msg(msg, msg.get("id") in ids_pendentes))
         self._scroll_chat_fim(force=force_scroll or bool(ids_pendentes))
 
     def _scroll_chat_fim(self, force=False):
@@ -2841,7 +3099,7 @@ class SpookOverlay(Gtk.Application):
                 ok = True
             else:
                 ok = hub_store.apagar_mensagem(m.get("id", ""))
-            GLib.idle_add(lambda: (self._refresh_chat(), self._flash_chat("DELETE ✓" if ok else "DELETE FAILED")))
+            GLib.idle_add(lambda: (self._refresh_chat(), self._flash_chat("DELETE ✓" if ok else "DELETE FAILED"), False)[-1])
         self._bg(_apagar)
 
     def _init_socketio(self):
@@ -3066,6 +3324,14 @@ class SpookOverlay(Gtk.Application):
                 except Exception:
                     pass
                 self._bg(self._puxar_lists)
+                # Reenvia texto que ficou na fila durante a queda do socket.
+                fila = getattr(self, "_chat_fila_envio", None) or []
+                self._chat_fila_envio = []
+                for payload in fila:
+                    try:
+                        self.sio.emit("chat_enviar", payload)
+                    except Exception:
+                        self._chat_fila_envio.append(payload)
                 # PAD also has an HTTP sync path; use it on connect as a
                 # fallback for the (large) pad_lista socket payload.
                 GLib.idle_add(lambda: (self.pad_mgr.sincronizar(), False)[1])
@@ -3338,11 +3604,22 @@ class SpookOverlay(Gtk.Application):
             is_user = msg["role"] == "user"
             line = f"{'YOU' if is_user else 'SPOOK'}\n{msg['text']}"
             lab = Gtk.Label(label=line, xalign=0, wrap=True)
+            lab.set_max_width_chars(72)
             lab.add_css_class("spook-msg-phone" if is_user else "spook-msg-arch")
+            lab.add_css_class("spook-bubble-r" if is_user else "spook-bubble-l")
+            lab.add_css_class("spook-bubble-mine" if is_user else "spook-bubble-theirs")
+            lab.set_halign(Gtk.Align.END if is_user else Gtk.Align.START)
+            if is_user:
+                lab.set_margin_start(110)
+            else:
+                lab.set_margin_end(110)
             self.ai_chat_box.append(lab)
         if self.ai_loading:
             lab = Gtk.Label(label="SPOOK is thinking...", xalign=0)
             lab.add_css_class("spook-ok")
+            lab.add_css_class("spook-bubble-l")
+            lab.set_halign(Gtk.Align.START)
+            lab.set_margin_end(110)
             self.ai_chat_box.append(lab)
 
     # ── NOTES ──
@@ -3679,10 +3956,14 @@ class SpookOverlay(Gtk.Application):
             f"{_v(cel.get('ram_pct'))}% "
             f"({_v(cel.get('ram_usado_mb'))}/{_v(cel.get('ram_total_mb'))} MB)"
         )
-        self.android_disk_label.set_text(
-            f"{_v(cel.get('disco_pct'))}% "
-            f"({_v(cel.get('disco_usado_gb'))}/{_v(cel.get('disco_total_gb'))} GB)"
-        )
+        # Socket do app manda float longo; ADB mandava int. Formata os dois.
+        try:
+            _dpct = f"{float(cel.get('disco_pct')):.0f}"
+            _duso = f"{float(cel.get('disco_usado_gb')):.1f}"
+            _dtot = f"{float(cel.get('disco_total_gb')):.1f}"
+        except (TypeError, ValueError):
+            _dpct, _duso, _dtot = _v(cel.get('disco_pct')), _v(cel.get('disco_usado_gb')), _v(cel.get('disco_total_gb'))
+        self.android_disk_label.set_text(f"{_dpct}% ({_duso}/{_dtot} GB)")
         self.android_cpu_label.set_text(f"{_v(cel.get('cpu_pct'))}%")
         self.android_temp_label.set_text(f"{_v(cel.get('temp_c'))}°C")
         self.android_load_label.set_text(f"{_v(cel.get('load1'))}")
@@ -3747,6 +4028,13 @@ class SpookOverlay(Gtk.Application):
     def _coletar_celular_periodico(self):
         if self.stop_threads or getattr(self, "_celular_coletando", False) or not CELULAR_STATUS_PY.exists():
             return
+        # Status fresco via socket do app (servidor gravou ha <45s) dispensa
+        # o ADB: sem cabo conetado o script gravaria online=False por cima.
+        try:
+            if CELULAR_STATUS.exists() and time.time() - CELULAR_STATUS.stat().st_mtime < 45:
+                return
+        except OSError:
+            pass
         self._celular_coletando = True
         try:
             executar_output(["python3", str(CELULAR_STATUS_PY)], timeout=15)
