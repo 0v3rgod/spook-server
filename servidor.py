@@ -1201,6 +1201,28 @@ def bateria_recebida(dados):
     with open("/tmp/bateria_celular.txt", "w") as f:
         f.write(str(nivel))
 
+    # Mesmo formato do celular_status.py (ADB): o overlay le este arquivo
+    # p/ o card ANDROID; vindo pelo socket dispensa o cabo ADB.
+    status = {
+        "online": True,
+        "bateria": nivel,
+        "carregando": bool(dados.get("carregando", False)),
+        "ram_pct": dados.get("ram_pct"),
+        "ram_usado_mb": dados.get("ram_usado_mb"),
+        "ram_total_mb": dados.get("ram_total_mb"),
+        "disco_pct": dados.get("disco_pct"),
+        "disco_usado_gb": dados.get("disco_usado_gb"),
+        "disco_total_gb": dados.get("disco_total_gb"),
+        "cpu_pct": dados.get("cpu_pct"),
+        "temp_c": dados.get("temp_c"),
+        "load1": dados.get("load1"),
+    }
+    try:
+        with open("/tmp/celular_status.json", "w") as f:
+            json.dump(status, f)
+    except Exception:
+        pass
+
 
 def _atualizar_localizacao_arch():
     """Uma passada: atualiza o geo do Arch (ipinfo) pro card LOCATION do app.
