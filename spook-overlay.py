@@ -1064,6 +1064,13 @@ class SpookOverlay(Gtk.Application):
                          "phone": 0xE32C, "printer": 0xE8AD, "host": 0xE1B0}
     _RADAR_CARD_COR = ["#FF4D9A", "#5CE1E6", "#FFC400", "#FF7A45", "#B44AFF", "#9CFF57"]
     _RADAR_CARD_GLYPH = [0xE873, 0xE1B0, 0xE2BD, 0xE002, 0xE8B6, 0xE889]
+    _RADAR_SCAN_PRESETS = {
+        "COMMON PORTS": ("nmap -sT --top-ports 100 {alvo}", "Top 100 TCP ports"),
+        "SERVICE SCAN": ("nmap -sT -sV --top-ports 100 {alvo}", "Service versions on common ports"),
+        "COMPLETE SCAN": ("nmap -sC -sV {alvo}", "Default scripts + version detection"),
+        "FULL PORTS": ("nmap -p- --min-rate 3000 {alvo}", "All 65535 TCP ports"),
+        "VULN TARGETED": ("nmap -sV --script vuln -p80,443,445,3389 {alvo}", "Vuln scripts on web/common ports"),
+    }
 
     def _radar_css(self):
         """Tema Android do RADAR: Press Start 2P nos titulos/valores (fonte do
@@ -1181,6 +1188,139 @@ textview.radar-text text { color: #E8F1F5; }
             pass
         return True
 
+    def _radar_notificar(self, texto):
+        try:
+            if shutil.which("notify-send"):
+                executar(["notify-send", "-a", "SPOOK RADAR", "-u", "critical",
+                          "SPOOK RADAR", texto])
+                return
+        except Exception:
+            pass
+        try:
+            self.janela.set_urgency_hint(True)
+        except Exception:
+            pass
+        self._radar_status(texto)
+
+    def _radar_pins_path(self):
+        return Path.home() / ".config" / "spook" / "radar_pins.json"
+
+    def _radar_carregar_pins(self):
+        try:
+            dados = json.loads(self._radar_pins_path().read_text(encoding="utf-8"))
+            if isinstance(dados, dict):
+                return {str(k): v for k, v in dados.items() if isinstance(v, dict)}
+            if isinstance(dados, list):
+                return {str(b): {} for b in dados}
+        except Exception:
+            pass
+        return {}
+
+    def _radar_salvar_pins(self):
+        try:
+            arq = self._radar_pins_path()
+            arq.parent.mkdir(parents=True, exist_ok=True)
+            arq.write_text(json.dumps(getattr(self, "_radar_pins", {}) or {},
+                                       ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _radar_choose_compare(self, ip_atual):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=f"Compare {ip_atual} with:", xalign=0))
+        for h in ((getattr(self, "_radar_summary", None) or {}).get("hosts") or []):
+            ip2 = h.get("ip", "")
+            if not ip2 or ip2 == ip_atual:
+                continue
+            rot = ip2 + (f" ({h['nome']})" if h.get("nome") else "")
+            b = Gtk.Button(label=rot)
+            b.add_css_class("radar-btn")
+            b.connect("clicked", lambda _b, ip2=ip2: self._radar_open_compare(ip_atual, ip2))
+            box.append(b)
+        self._radar_janela("RADAR — compare hosts", box, 420, 380)
+
+    def _radar_open_compare(self, ip_a, ip_b):
+        def _busca():
+            try:
+                da = self._radar_get_json("api/host?ip=" + urllib.parse.quote(str(ip_a)))
+                db = self._radar_get_json("api/host?ip=" + urllib.parse.quote(str(ip_b)))
+            except Exception as e:
+                da = db = {"erro": str(e)}
+            GLib.idle_add(self._radar_mostrar_compare, da, db)
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_mostrar_compare(self, da, db):
+        if da.get("erro") or db.get("erro"):
+            lbl = Gtk.Label(label=f"Compare failed: {da.get('erro') or db.get('erro')}", xalign=0, wrap=True)
+            self._radar_janela("RADAR — compare", lbl, 480, 180)
+            return False
+
+        def _mapa(d):
+            return {f"{p.get('porta')}/{p.get('proto')}": f"{p.get('servico', '')} {p.get('versao', '')}".strip()
+                    for p in (d.get("portas") or [])}
+
+        def _ord(k):
+            return int(k.split("/")[0])
+
+        ma, mb = _mapa(da), _mapa(db)
+        linhas = []
+        for titulo, d, m, outro in (("A", da, ma, mb), ("B", db, mb, ma)):
+            linhas.append(f"HOST {titulo}: {d.get('nome') or d.get('ip')} ({d.get('ip')}) · "
+                          f"{d.get('tipo')} · scans: {d.get('scans')}")
+            for k in sorted(m, key=_ord):
+                marca = "only" if k not in outro else "both"
+                linhas.append(f"  [{marca}] {k} {m[k]}".rstrip())
+            linhas.append("")
+        linhas.append(f"Only A: {', '.join(sorted(set(ma) - set(mb), key=_ord)) or '—'}")
+        linhas.append(f"Only B: {', '.join(sorted(set(mb) - set(ma), key=_ord)) or '—'}")
+        linhas.append(f"Common: {len(set(ma) & set(mb))} port(s)")
+        texto = chr(10).join(linhas)
+        lbl = Gtk.Label(label=texto, xalign=0, valign=Gtk.Align.START)
+        lbl.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(texto, -1))
+        lbl.set_selectable(True)
+        self._radar_janela("RADAR — compare hosts", self._scroll(lbl), 640, 560)
+        return False
+
+    def _radar_cancelar_scan(self):
+        u = self._radar_u or {}
+        tid = u.get("sched_timer")
+        if tid:
+            try:
+                GLib.source_remove(tid)
+            except Exception:
+                pass
+            u["sched_timer"] = None
+            if u.get("sched_status") is not None:
+                u["sched_status"].set_text("Schedule cancelled.")
+        elif u.get("sched_status") is not None:
+            u["sched_status"].set_text("No scan scheduled.")
+
+    def _radar_agendar_scan(self, dd, entry_alvo, entry_min):
+        u = self._radar_u
+        try:
+            nome = dd.get_model().get_string(dd.get_selected()) or "COMMON PORTS"
+            alvo = entry_alvo.get_text().strip() or "192.0.2.1"
+            minutos = int(entry_min.get_text().strip() or "5")
+        except Exception:
+            u["sched_status"].set_text("Invalid target/minutes.")
+            return
+        minutos = max(1, min(minutos, 1440))
+        self._radar_cancelar_scan()
+        cmd, desc = self._RADAR_SCAN_PRESETS.get(nome, self._RADAR_SCAN_PRESETS["COMMON PORTS"])
+        perfil = {"nome": nome, "desc": desc, "cmd": cmd, "alvo": True,
+                  "portas": False, "alvo_padrao": alvo, "_autoexec": True}
+
+        def _dispara():
+            u["sched_timer"] = None
+            u["sched_status"].set_text(f"Scheduled scan starting: {nome} {alvo}")
+            self._radar_status(f"Scheduled scan starting: {nome} {alvo}")
+            self._radar_scan_host(perfil)
+            return False
+
+        u["sched_timer"] = GLib.timeout_add(minutos * 60 * 1000, _dispara)
+        u["sched_status"].set_text(f"Scheduled: {nome} on {alvo} in {minutos} min.")
+
     def _pagina_radar(self):
         """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
 
@@ -1202,6 +1342,8 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_bar_seq = 0
         self._radar_count = 60
         self._radar_wins = []
+        self._radar_pins = self._radar_carregar_pins()
+        self._radar_criticos = None
         u = self._radar_u
 
         caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1395,6 +1537,15 @@ textview.radar-text text { color: #E8F1F5; }
         u["btn_next"] = btn_next
         u["reports_info"] = info
 
+        exp_pins = Gtk.Expander(label="Pinned reports")
+        exp_pins.set_expanded(True)
+        exp_pins.set_label_widget(self._radar_titulo("Pinned reports", 0xE2C8))
+        pinned_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        exp_pins.set_child(pinned_box)
+        conteudo.append(exp_pins)
+        u["pinned_box"] = pinned_box
+        u["sec_pinned"] = exp_pins
+
         # Perfis / Serviços / Histórico (retrateis, lado a lado quando cabe)
         exp_perfis = Gtk.Expander(label="Most used profiles")
         exp_perfis.set_expanded(True)
@@ -1464,6 +1615,34 @@ textview.radar-text text { color: #E8F1F5; }
         hub_lbl.add_css_class("spook-note")
         hub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         hub_box.append(exp_box)
+        sched_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sched_box.append(Gtk.Label(label="Schedule scan:", xalign=0))
+        sched_modelo = Gtk.StringList.new(list(self._RADAR_SCAN_PRESETS.keys()))
+        sched_dd = Gtk.DropDown(model=sched_modelo)
+        sched_dd.set_size_request(150, -1)
+        sched_box.append(sched_dd)
+        sched_alvo = Gtk.Entry()
+        sched_alvo.set_placeholder_text("Target (IP)")
+        sched_alvo.set_size_request(140, -1)
+        sched_box.append(sched_alvo)
+        sched_min = Gtk.Entry()
+        sched_min.set_placeholder_text("min")
+        sched_min.set_size_request(56, -1)
+        sched_box.append(sched_min)
+        btn_sched = Gtk.Button(label="Schedule")
+        btn_sched.add_css_class("radar-btn-primary")
+        btn_sched.connect("clicked", lambda _b: self._radar_agendar_scan(sched_dd, sched_alvo, sched_min))
+        sched_box.append(btn_sched)
+        btn_unsched = Gtk.Button(label="Cancel schedule")
+        btn_unsched.add_css_class("radar-btn")
+        btn_unsched.connect("clicked", lambda _b: self._radar_cancelar_scan())
+        sched_box.append(btn_unsched)
+        hub_box.append(sched_box)
+        sched_status = Gtk.Label(label="", xalign=0)
+        sched_status.add_css_class("spook-note")
+        hub_box.append(sched_status)
+        u["sched_status"] = sched_status
+        u["sched_timer"] = None
         hub_box.append(hub_lbl)
         exp_hub = Gtk.Expander(label="Hub status / export CSV")
         exp_hub.set_expanded(False)
@@ -1664,6 +1843,14 @@ textview.radar-text text { color: #E8F1F5; }
         u = self._radar_u
         st = self._radar_state
         self._radar_summary = resumo
+        _sev_en = {"Crítico": "Critical", "Alto": "High"}
+        _sig = {(f.get("sev", ""), f.get("titulo", ""), f.get("alvo", ""))
+                for f in (resumo.get("findings") or []) if f.get("sev") in _sev_en}
+        _prev_crit = getattr(self, "_radar_criticos", None)
+        self._radar_criticos = _sig
+        if _prev_crit is not None:
+            for _sev, _tit, _alvo in sorted(_sig - _prev_crit):
+                self._radar_notificar(f"New {_sev_en.get(_sev, _sev)} finding: {_tit} — {_alvo}")
         self._radar_hist_data = resumo.get("historico") or []
         t = resumo.get("totais") or {}
         for chave, rotulo in (("relatorios", "REPORTS"), ("hosts", "DEVICES"),
@@ -1688,6 +1875,7 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_reconstruir_findings(resumo)
         self._radar_reconstruir_invest(resumo)
         self._radar_reconstruir_reports(reports or {})
+        self._radar_reconstruir_pins()
         self._radar_reconstruir_barras(u["perfis_box"], resumo.get("perfis") or [], "nome")
         self._radar_reconstruir_barras(u["serv_box"], resumo.get("top_portas") or [], "servico")
         u["hist_area"].queue_draw()
@@ -1842,6 +2030,23 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_refresh()
         self._radar_ir_para(u.get("sec_reports"))
 
+    def _radar_reconstruir_pins(self):
+        box = (getattr(self, "_radar_u", {}) or {}).get("pinned_box")
+        if box is None:
+            return
+        self._clear(box)
+        pins = getattr(self, "_radar_pins", {}) or {}
+        if not pins:
+            box.append(Gtk.Label(label="No pinned reports yet — open a report and press Pin.", xalign=0))
+            return
+        for base, meta in pins.items():
+            meta = meta or {}
+            txt = "★ %s — %s (%s)" % (meta.get("perfil", "Report"), meta.get("alvo", ""), meta.get("data", ""))
+            b = Gtk.Button(label=txt.strip())
+            b.add_css_class("radar-btn")
+            b.connect("clicked", lambda _b, bs=base: self._radar_open_report(bs))
+            box.append(b)
+
     def _radar_reconstruir_reports(self, reports):
         u = self._radar_u
         st = self._radar_state
@@ -1849,6 +2054,7 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_limpar_lista(lb)
         itens = reports.get("itens") or []
         self._radar_report_bases = []
+        _pins = getattr(self, "_radar_pins", {}) or {}
         for r in itens:
             cor = self._radar_hex(r.get("perfil", ""))
             perfil_m = '<span foreground="%s"><b>%s</b></span>' % (
@@ -1860,7 +2066,7 @@ textview.radar-text text { color: #E8F1F5; }
                     GLib.markup_escape_text(str(r["investigacao"]), -1))
             row = Gtk.ListBoxRow()
             row.set_child(self._radar_linha([
-                (self._radar_relativo(r.get("data", "")), {"tooltip": r.get("data", ""), "width": 78}),
+                ((("★ " if r.get("base") in _pins else "") + self._radar_relativo(r.get("data", ""))), {"tooltip": r.get("data", ""), "width": 78}),
                 (perfil_m, {"markup": True, "width": 150, "ellipsize": True}),
                 (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
                 (inv_txt, {"markup": True, "width": 150, "ellipsize": True}),
@@ -2115,6 +2321,10 @@ textview.radar-text text { color: #E8F1F5; }
         btn_copia_ip.add_css_class("radar-btn")
         btn_copia_ip.connect("clicked", lambda _b: self._radar_copiar(ip, f"Copied IP {ip}"))
         linha_scan.append(btn_copia_ip)
+        btn_cmp = Gtk.Button(label="Compare…")
+        btn_cmp.add_css_class("radar-btn")
+        btn_cmp.connect("clicked", lambda _b: self._radar_choose_compare(ip))
+        linha_scan.append(btn_cmp)
         for _nome, _cmd, _desc in (
                 ("COMMON PORTS", "nmap -sT --top-ports 100 {alvo}", "Top 100 TCP ports"),
                 ("SERVICE SCAN", "nmap -sT -sV --top-ports 100 {alvo}", "Service versions on common ports"),
@@ -2146,16 +2356,40 @@ textview.radar-text text { color: #E8F1F5; }
                     box.append(lbl)
         else:
             box.append(Gtk.Label(label="No open ports recorded.", xalign=0))
+        rot_mud = Gtk.Label(label="PORT CHANGES (full scans)", xalign=0)
+        rot_mud.add_css_class("spook-card-title")
+        box.append(rot_mud)
+        _mudancas = d.get("mudancas") or []
+        if _mudancas:
+            for _m in _mudancas:
+                _partes = []
+                if _m.get("abertas"):
+                    _partes.append("+ " + ", ".join(_m["abertas"]))
+                if _m.get("fechadas"):
+                    _partes.append("- " + ", ".join(_m["fechadas"]))
+                _txtm = f"{_m.get('data', '')} {_m.get('perfil', '')}: " + " · ".join(_partes)
+                _lblm = Gtk.Label(label=_txtm, xalign=0, wrap=True)
+                _lblm.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(_txtm, -1))
+                if _m.get("base"):
+                    _btnm = Gtk.Button(child=_lblm)
+                    _btnm.add_css_class("radar-btn")
+                    _btnm.connect("clicked", lambda _b, bs=_m["base"]: self._radar_open_report(bs))
+                    box.append(_btnm)
+                else:
+                    box.append(_lblm)
+        else:
+            box.append(Gtk.Label(label="No port changes recorded in full scans.", xalign=0))
         rot2 = Gtk.Label(label="RECENT REPORTS", xalign=0)
         rot2.add_css_class("spook-card-title")
         box.append(rot2)
         lb = Gtk.ListBox()
         lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
         bases = []
+        _pins = getattr(self, "_radar_pins", {}) or {}
         for r in d.get("recentes") or []:
             row = Gtk.ListBoxRow()
             row.set_child(self._radar_linha([
-                (self._radar_relativo(r.get("data", "")), {"tooltip": r.get("data", ""), "width": 78}),
+                ((("★ " if r.get("base") in _pins else "") + self._radar_relativo(r.get("data", ""))), {"tooltip": r.get("data", ""), "width": 78}),
                 (str(r.get("perfil", "")), {"width": 160, "ellipsize": True}),
                 (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
                 (str(r.get("portas_abertas", 0)), {"width": 44}),
@@ -2258,6 +2492,26 @@ textview.radar-text text { color: #E8F1F5; }
                 self._radar_status(f"Save failed: {e}")
 
         btn_save.connect("clicked", _salvar)
+        btn_pin = Gtk.Button(label="★ Unpin" if base in (getattr(self, "_radar_pins", {}) or {}) else "☆ Pin")
+        btn_pin.add_css_class("radar-btn")
+
+        def _toggle_pin(_b):
+            pins = getattr(self, "_radar_pins", None)
+            if pins is None:
+                pins = self._radar_pins = {}
+            if base in pins:
+                del pins[base]
+                btn_pin.set_label("☆ Pin")
+                self._radar_status("Report unpinned.")
+            else:
+                pins[base] = {"perfil": d.get("perfil", ""), "alvo": d.get("alvo", ""), "data": d.get("data", "")}
+                btn_pin.set_label("★ Unpin")
+                self._radar_status("Report pinned.")
+            self._radar_salvar_pins()
+            self._radar_refresh()
+
+        btn_pin.connect("clicked", _toggle_pin)
+        acoes.append(btn_pin)
         acoes.append(btn_copy)
         acoes.append(btn_save)
         box.append(acoes)
@@ -3136,6 +3390,8 @@ textview.radar-text text { color: #E8F1F5; }
         vbox.append(row)
         win.set_child(vbox)
         win.present()
+        if perfil.get("_autoexec"):
+            GLib.idle_add(lambda: (do_run(), False)[1])
 
     def _exec_scan(self, cmd):
         resultado = executar_output(cmd, timeout=120)

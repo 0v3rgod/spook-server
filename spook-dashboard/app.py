@@ -292,11 +292,11 @@ def agregar(relatorios, nomes=None, descobertos=None):
                 }
     findings = []
     sensiveis = {
-        22: ("Baixo", "SSH exposto na LAN"),
-        53: ("Info", "Servidor DNS na LAN"),
-        11434: ("Médio", "API do Ollama exposta na LAN"),
-        5000: ("Info", "SPOOK Relay (HTTP) na LAN"),
-        2000: ("Baixo", "Porta 2000 com fingerprint duvidoso"),
+        22: ("Baixo", "SSH exposed on the LAN"),
+        53: ("Info", "DNS server on the LAN"),
+        11434: ("Médio", "Ollama API exposed on the LAN"),
+        5000: ("Info", "SPOOK Relay (HTTP) on the LAN"),
+        2000: ("Baixo", "Port 2000 with dubious fingerprint"),
     }
     for ip, h in sorted(hosts.items()):
         for chave, p in sorted(h["portas"].items()):
@@ -306,9 +306,9 @@ def agregar(relatorios, nomes=None, descobertos=None):
                                  "detalhe": f"{p['servico']} {p['versao']}".strip(),
                                  "evidencia": p.get("base", "")})
             elif p["servico"] in ("unknown", "?") or p["servico"].endswith("?"):
-                findings.append({"sev": "Baixo", "titulo": "Serviço não identificado",
+                findings.append({"sev": "Baixo", "titulo": "Unidentified service",
                                  "alvo": f"{ip}:{p['porta']}",
-                                 "detalhe": f"nmap reportou '{p['servico']}'",
+                                 "detalhe": f"nmap reported '{p['servico']}'",
                                  "evidencia": p.get("base", "")})
     hoje = datetime.now()
     certs = [(r["cert_fim"], r) for r in relatorios if r["cert_fim"]]
@@ -318,13 +318,13 @@ def agregar(relatorios, nomes=None, descobertos=None):
             fim = datetime.strptime(fim_str, "%Y-%m-%d")
             dias = (fim - hoje).days
             if dias < 0:
-                findings.append({"sev": "Crítico", "titulo": "Certificado TLS expirado",
+                findings.append({"sev": "Crítico", "titulo": "TLS certificate expired",
                                  "alvo": rel["cert_cn"] or rel["alvo"],
-                                 "detalhe": f"Expirou em {fim_str}", "evidencia": rel["base"]})
+                                 "detalhe": f"Expired on {fim_str}", "evidencia": rel["base"]})
             elif dias <= 30:
-                findings.append({"sev": "Alto", "titulo": "Certificado TLS expirando",
+                findings.append({"sev": "Alto", "titulo": "TLS certificate expiring",
                                  "alvo": rel["cert_cn"] or rel["alvo"],
-                                 "detalhe": f"Expira em {fim_str} ({dias} dias)", "evidencia": rel["base"]})
+                                 "detalhe": f"Expires on {fim_str} ({dias} days)", "evidencia": rel["base"]})
         except Exception:
             pass
     for rel in relatorios:
@@ -337,7 +337,7 @@ def agregar(relatorios, nomes=None, descobertos=None):
                 if msg in vistos:
                     continue
                 vistos.add(msg)
-                findings.append({"sev": "Baixo", "titulo": "Header de segurança ausente",
+                findings.append({"sev": "Baixo", "titulo": "Missing security header",
                                  "alvo": rel["alvo"], "detalhe": msg[:160],
                                  "evidencia": rel["base"]})
         break
@@ -499,6 +499,36 @@ def host_detalhe(ip):
     if entrada is None and not envolvidos:
         return {"erro": "host nao encontrado"}, 404
     datas = [r["data"] for r in envolvidos]
+    _FULLISH = {"FULL PORTS", "COMPLETE SCAN", "AGGRESSIVE SCAN", "COMMON PORTS",
+                "SERVICE SCAN", "FAST NMAP GATEWAY", "OS DETECTION", "AUTO PENTEST"}
+
+    def _portas_do(r):
+        m = {}
+        for p in r["portas"]:
+            if p.get("host") == ip or (not p.get("host") and r["alvo"] == ip):
+                m[f"{p['porta']}/{p['proto']}"] = (p.get("servico") or "").strip()
+        return m
+
+    def _ordem_porta(k):
+        return int(k.split("/")[0])
+
+    observ = []
+    for r in sorted(envolvidos, key=lambda x: x["data"]):
+        if r["perfil"] in _FULLISH:
+            m = _portas_do(r)
+            if m:
+                observ.append((r, m))
+    mudancas = []
+    for (ra, ma), (rb, mb) in zip(observ, observ[1:]):
+        abertas = sorted(set(mb) - set(ma), key=_ordem_porta)
+        fechadas = sorted(set(ma) - set(mb), key=_ordem_porta)
+        alteradas = []  # servico/versao variam por tipo de scan: so abertas/fechadas tem sinal limpo
+        if abertas or fechadas or alteradas:
+            mudancas.append({"data": rb["data"].strftime("%d/%m %H:%M"),
+                             "perfil": rb["perfil"], "base": rb["base"],
+                             "abertas": abertas, "fechadas": fechadas,
+                             "alteradas": alteradas})
+    mudancas = list(reversed(mudancas[-15:]))
     return {
         "ip": ip,
         "nome": (entrada or {}).get("nome", ""),
@@ -508,6 +538,7 @@ def host_detalhe(ip):
         "scans": len(envolvidos),
         "descoberto": bool((entrada or {}).get("descoberto")),
         "sem_scan": not envolvidos,
+        "mudancas": mudancas,
         "portas": (entrada or {}).get("portas", []),
         "recentes": [_resumo_relatorio(r) for r in envolvidos[:10]],
     }, 200
