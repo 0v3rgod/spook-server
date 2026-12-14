@@ -24,7 +24,9 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-BIND = os.environ.get("SPOOK_DASH_BIND", "192.0.2.10")
+import spook_hosts as _hosts
+
+BIND = os.environ.get("SPOOK_DASH_BIND") or _hosts.ip("umbrel")
 PORTA = int(os.environ.get("SPOOK_DASH_PORT", "8400"))
 _INICIO = time.time()
 REL_DIR = Path(os.environ.get("SPOOK_RELATORIOS_DIR",
@@ -182,12 +184,7 @@ def _carregar_rede():
     return [], ""
 
 
-_NOMES_PADRAO = {
-    "192.0.2.1": "gateway",
-    "192.0.2.20": "poco-x7",
-    "192.0.2.21": "umbrel",
-    "192.0.2.23": "arch",
-}
+_NOMES_PADRAO = dict(_hosts.DADOS.get("lan_names") or {})
 
 
 def _nomes_tailscale():
@@ -233,7 +230,7 @@ def dados_cached():
 
 def _tipo_host(ip, nome, portas):
     n = (nome or "").lower()
-    if ip == "192.0.2.1" or "gateway" in n:
+    if ip == _hosts.ip("gateway") or "gateway" in n:
         return "gateway"
     if "umbrel" in n:
         return "server"
@@ -582,8 +579,8 @@ def status():
         pass
     return {
         "umbrel_relay": _sonda("http://127.0.0.1:5000/healthz"),
-        "oracle": _sonda("http://192.0.2.11:5000/healthz"),
-        "arch": _sonda("http://192.0.2.12:5000/healthz"),
+        "oracle": _sonda(f"http://{_hosts.ip('oracle')}:5000/healthz"),
+        "arch": _sonda(f"http://{_hosts.ip('arch')}:5000/healthz"),
         "mem_pct": round(100 * (1 - mem.get("MemAvailable", 0) / max(mem.get("MemTotal", 1), 1)), 1),
         "disco_pct": round(100 * disco.used / max(disco.total, 1), 1),
         "load": [round(x, 2) for x in os.getloadavg()] if hasattr(os, "getloadavg") else [],
@@ -598,7 +595,8 @@ import html as _html
 
 
 def _mapa_svg(hosts):
-    gw = "192.0.2.1" if any(h["ip"] == "192.0.2.1" for h in hosts) else (hosts[0]["ip"] if hosts else "—")
+    _gw = _hosts.ip("gateway")
+    gw = _gw if any(h["ip"] == _gw for h in hosts) else (hosts[0]["ip"] if hosts else "—")
     outros = [h for h in hosts if h["ip"] != gw]
     cols = min(5, max(1, len(outros)))
     rows = (len(outros) + cols - 1) // cols if outros else 1
@@ -1249,7 +1247,7 @@ async function renderDash() {
     ? `${resumo.rede.total} dispositivo(s) no snapshot da LAN (gerado em ${resumo.rede.gerado_em || '—'}) · ${t.hosts_sem_scan || 0} sem scan ainda · tracejado = só descoberto`
     : 'Snapshot de descoberta LAN não carregado (spook-dashboard/network.json) — rode atualizar_rede.py no Arch.';
   const hosts = resumo.hosts;
-  const gw = hosts.some(h => h.ip === '192.0.2.1') ? '192.0.2.1' : (hosts[0]?.ip || '—');
+  const gw = hosts.find(h => h.tipo === 'gateway')?.ip || hosts[0]?.ip || '—';
   const outros = hosts.filter(h => h.ip !== gw);
   const W = 900, cx = W/2;
   const cols = Math.min(5, Math.max(1, outros.length));

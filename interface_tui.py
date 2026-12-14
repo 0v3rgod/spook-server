@@ -7,7 +7,9 @@ from datetime import datetime
 import subprocess
 import sys
 
-ARCH_IP = "192.0.2.12"
+from spook_hosts import ip as _host_ip
+
+ARCH_IP = _host_ip("arch")
 SERVER_URL = f"http://{ARCH_IP}:5000"
 
 class InterfacePentestLink:

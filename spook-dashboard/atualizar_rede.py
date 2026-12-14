@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
+from spook_hosts import ip as _host_ip
+
 
 def _chave_ip(d):
     partes = d["ip"].split(".")
@@ -54,12 +56,16 @@ def descobrir(rede):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--rede", default="192.0.2.0/24")
+    ap.add_argument("--rede", default="",
+                    help="CIDR a descobrir (padrao: /24 do gateway em hosts.json)")
     ap.add_argument("--enviar", action="store_true",
                     help="scp o network.json para umbrel:~/spook-dashboard/network.json")
     ap.add_argument("--saida", default="",
                     help="tambem gravar uma copia neste caminho local")
     args = ap.parse_args()
+    if not args.rede:
+        _gw = _host_ip("gateway")
+        args.rede = ".".join(_gw.split(".")[:3]) + ".0/24" if _gw.count(".") == 3 else _gw + "/32"
     dados = descobrir(args.rede)
     texto = json.dumps(dados, ensure_ascii=False, indent=1)
     if args.saida:

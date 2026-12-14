@@ -2,8 +2,9 @@
 """
 hub_router.py — Hub failover/auto-return shared across Arch services.
 
-Primary: Umbrel (192.0.2.10:5000)
-Reserve: Oracle (192.0.2.11:5000)
+Primary: Umbrel
+Reserve: Oracle
+(addresses come from ~/.config/spook/hosts.json, never from the repo)
 
 - Prefers Umbrel when healthy (/healthz returns 200)
 - Fails over to Oracle when Umbrel is down
@@ -12,17 +13,20 @@ Reserve: Oracle (192.0.2.11:5000)
 - Thread-safe, no external dependencies
 """
 import logging
+import os
 import threading
 import time
 from typing import Callable, Optional
+
+from spook_hosts import ip as _host_ip
 
 try:
     import requests
 except Exception:
     requests = None
 
-PRIMARY = "http://192.0.2.10:5000"
-RESERVE = "http://192.0.2.11:5000"
+PRIMARY = os.environ.get("SPOOK_HUB_PRIMARY") or f"http://{_host_ip('umbrel')}:5000"
+RESERVE = os.environ.get("SPOOK_HUB_RESERVE") or f"http://{_host_ip('oracle')}:5000"
 HEALTHZ = "/healthz"
 
 _logger = logging.getLogger("spook.hub_router")

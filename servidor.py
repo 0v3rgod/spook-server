@@ -14,6 +14,8 @@ from pareamento import (
 )
 from cryptography.hazmat.primitives import serialization
 from pathlib import Path
+
+from spook_hosts import ip as _host_ip, valor as _host_valor
 import psutil
 import pyperclip
 import threading
@@ -94,7 +96,7 @@ except Exception:
 app = Flask(__name__)
 # Permitir buffers maiores para media e logs detalhados para debug
 _CORS = [o.strip() for o in os.environ.get(
-    "SPOOK_CORS_ORIGINS", "http://127.0.0.1:5000,http://192.0.2.12:5000"
+    "SPOOK_CORS_ORIGINS", f"http://127.0.0.1:5000,http://{_host_ip('arch')}:5000"
 ).split(",") if o.strip()]
 socketio = SocketIO(app, cors_allowed_origins=_CORS, async_mode="threading", ping_timeout=60, ping_interval=25, max_http_buffer_size=25 * 1024 * 1024)
 
@@ -108,7 +110,7 @@ bateria_celular = {"nivel": None}
 # Presença do CELULAR real no servidor: qualquer cliente que conecta a partir de
 # um IP que NAO e o proprio Arch (overlay/TUI ficam em 127.0.0.1 ou na tailscale
 # do Arch) = o app do celular. Nao depende do streaming de bateria/GPS.
-_REMOTO_IP_NAO_CEL = {"127.0.0.1", "192.0.2.12"}
+_REMOTO_IP_NAO_CEL = {"127.0.0.1", _host_ip("arch")}
 _remoto_sids = set()
 
 
@@ -148,8 +150,7 @@ def carregar_configuracao():
 
 CONFIGURACAO = carregar_configuracao()
 # O "relay" é a VM Oracle (spook-relay.service), hub do chat/tasks/IA.
-# (antes apontava para o Redmi 192.0.2.14, aposentado em 2026-09-16)
-HUB_URL = os.getenv("SPOOK_HUB_URL", "http://192.0.2.10:5000")  # primario=Umbrel; reserva=Oracle 192.0.2.11
+HUB_URL = os.getenv("SPOOK_HUB_URL") or f"http://{_host_ip('umbrel')}:5000"  # primario=Umbrel; reserva=Oracle
 relay_bridge_sio = None
 FILEBROWSER_URL = CONFIGURACAO.get("FILEBROWSER_URL", "").rstrip("/")
 FILEBROWSER_USERNAME = CONFIGURACAO.get("FILEBROWSER_USERNAME", "")
@@ -158,7 +159,7 @@ GROQ_API_KEY = CONFIGURACAO.get("GROQ_API_KEY", "")
 GROQ_MODEL = CONFIGURACAO.get("GROQ_MODEL", "openai/gpt-oss-20b")
 # 9router migrado para o Oracle (sempre ligado): modelo "m" responde no /ia
 # do Arch antes de cair para o Groq.
-NINE_URL = CONFIGURACAO.get("NINE_URL", "http://192.0.2.11:20128/v1/chat/completions")
+NINE_URL = CONFIGURACAO.get("NINE_URL") or _host_valor("nine_url", "")
 NINE_MODEL = CONFIGURACAO.get("NINE_MODEL", "m")
 
 
@@ -753,7 +754,7 @@ SCANS_CMD_IA = {
     'TLS AUDIT': "nmap --script ssl-enum-ciphers,ssl-cert -p443 {alvo}",
     'DNS RECORDS': "nslookup {alvo}",
     'DNS ANY': "nslookup -type=any {alvo}",
-    'SUBDOMAINS': f"gobuster dns -d {{alvo}} -w {_WORDLIST_SUBDOMAINS} --no-error --resolver 192.0.2.1:53",
+    'SUBDOMAINS': f"gobuster dns -d {{alvo}} -w {_WORDLIST_SUBDOMAINS} --no-error --resolver ${{SPOOK_DNS_RESOLVER:-1.1.1.1}}:53",
     'SMB ENUM': "nmap --script smb-enum-shares,smb-enum-users -p445 {alvo}",
     'FTP ANON': "nmap --script ftp-anon -p21 {alvo}",
     'SSH AUDIT': "nmap --script ssh2-enum-algos,ssh-auth-methods -p22 {alvo}",
@@ -793,7 +794,7 @@ FICHAS_SCANS = {
     'TLS AUDIT': {'objetivo': 'Certificate and accepted TLS ciphers (443).', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
     'DNS RECORDS': {'objetivo': 'Queries DNS records of the domain.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'nslookup', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
     'DNS ANY': {'objetivo': 'ANY query against a DNS server.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'dig', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
-    'SUBDOMAINS': {'objetivo': 'Brute-forces DNS subdomains.', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'gobuster', 'limitacoes': 'Resolver fixo 192.0.2.1 (DNS [::1] do Termux falha).', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SUBDOMAINS': {'objetivo': 'Brute-forces DNS subdomains.', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'gobuster', 'limitacoes': 'Resolver via $SPOOK_DNS_RESOLVER (padrao 1.1.1.1; DNS [::1] do Termux falha).', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
     'SMB ENUM': {'objetivo': 'Enumerates SMB shares and users.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
     'FTP ANON': {'objetivo': 'Checks anonymous FTP login.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
     'SSH AUDIT': {'objetivo': 'SSH algorithms and auth methods enumeration.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},

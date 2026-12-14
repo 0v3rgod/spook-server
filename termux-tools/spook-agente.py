@@ -18,7 +18,21 @@ BIN = os.path.join(HOME, "bin")
 SCANS = os.path.join(HOME, "spook_scan")
 PENDENTE = os.path.join(SCANS, "pending")
 PREF = os.path.join(HOME, ".pentestlink", "token_sessao.txt")
-RELAY = os.environ.get("SPOOK_RELAY", "http://192.0.2.10:5000")
+
+
+def _config_local():
+    """Enderecos locais em ~/.config/spook/hosts.json (fora do repositorio)."""
+    try:
+        with open(os.path.join(HOME, ".config", "spook", "hosts.json"), encoding="utf-8") as _f:
+            return json.load(_f)
+    except Exception:
+        return {}
+
+
+_CONFIG_LOCAL = _config_local()
+RELAY = (os.environ.get("SPOOK_RELAY")
+         or "http://%s:5000" % (((_CONFIG_LOCAL.get("ips") or {}).get("umbrel")) or "127.0.0.1"))
+os.environ.setdefault("SPOOK_DNS_RESOLVER", str(_CONFIG_LOCAL.get("dns_resolver") or "1.1.1.1"))
 PORTA = int(os.environ.get("SPOOK_AGENTE_PORTA", "8021"))
 TOKEN = (os.environ.get("SPOOK_TOKEN") or "").strip()
 TIMEOUT_PADRAO = 300
@@ -255,7 +269,7 @@ REGISTRY = {
     'tls_audit': {'nome': 'TLS AUDIT', 'template': 'nmap --script ssl-enum-ciphers,ssl-cert -p443', 'timeout': 240, 'precisa_portas': False, 'precisa_alvo': True},
     'dns_records': {'nome': 'DNS RECORDS', 'template': 'nslookup', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
     'dns_any': {'nome': 'DNS ANY', 'template': 'dig @{alvo} {extra} ANY', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
-    'subdomains': {'nome': 'SUBDOMAINS', 'template': 'gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver 192.0.2.1:53', 'timeout': 240, 'precisa_portas': False, 'precisa_alvo': True},
+    'subdomains': {'nome': 'SUBDOMAINS', 'template': 'gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver ${SPOOK_DNS_RESOLVER:-1.1.1.1}:53', 'timeout': 240, 'precisa_portas': False, 'precisa_alvo': True},
     'smb_enum': {'nome': 'SMB ENUM', 'template': 'nmap --script smb-enum-shares,smb-enum-users -p445', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
     'ftp_anon': {'nome': 'FTP ANON', 'template': 'nmap --script ftp-anon -p21', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
     'ssh_audit': {'nome': 'SSH AUDIT', 'template': 'nmap --script ssh2-enum-algos,ssh-auth-methods -p22', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},

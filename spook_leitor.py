@@ -12,7 +12,7 @@ Okular-inspired features:
 - Dynamic zoom and page fit
 - Jump to page number
 - Full keyboard navigation (PageUp/Down, arrows, j/k, space)
-- Auto-sync with Spook Relay (Umbrel http://192.0.2.10:5000, reserva Oracle 192.0.2.11)
+- Auto-sync with Spook Relay (hub configured locally in ~/.config/spook/hosts.json)
 - Cross-device position sync (SHA-256 book ID)
 """
 

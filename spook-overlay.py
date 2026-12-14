@@ -17,6 +17,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from spook_hosts import ip as _host_ip, valor as _host_valor
+
 import gi
 import socketio
 
@@ -65,13 +67,13 @@ def _ai_url() -> str:
     return _hub_url() + "/ia"
 
 
-# IPs Tailscale (painel de dispositivos)
-IP_ARCH = "192.0.2.12"
-IP_UMBREL = "192.0.2.10"
-IP_ORACLE = "192.0.2.11"
-IP_POCO = "192.0.2.13"
+# IPs Tailscale (painel de dispositivos) — de ~/.config/spook/hosts.json
+IP_ARCH = _host_ip("arch")
+IP_UMBREL = _host_ip("umbrel")
+IP_ORACLE = _host_ip("oracle")
+IP_POCO = _host_ip("poco")
 # Dashboard web de scans (Umbrel, tailnet) — aba RADAR do overlay.
-DASHBOARD_URL = f"http://{IP_UMBREL}:8400/"
+DASHBOARD_URL = _host_valor("dashboard_url", f"http://{IP_UMBREL}:8400/")
 
 ICON = ICON_ROUND if ICON_ROUND.exists() else Path.home() / ".local/share/icons/spook.png"
 # Log de TODOS os eventos socket (catch-all). Desligado por padrao: com o socket
@@ -1315,7 +1317,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         u = self._radar_u
         try:
             nome = dd.get_model().get_string(dd.get_selected()) or "COMMON PORTS"
-            alvo = entry_alvo.get_text().strip() or "192.0.2.1"
+            alvo = entry_alvo.get_text().strip() or _host_ip("gateway")
             minutos = int(entry_min.get_text().strip() or "5")
         except Exception:
             u["sched_status"].set_text("Invalid target/minutes.")
@@ -1919,7 +1921,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         flow = self._radar_u["mapa_flow"]
         self._clear(flow)
         hosts = resumo.get("hosts") or []
-        gw = next((h for h in hosts if h.get("ip") == "192.0.2.1"), None)
+        gw = next((h for h in hosts if h.get("ip") == _host_ip("gateway")), None)
         outros = [h for h in hosts if h is not gw]
         ordem = ([gw] if gw else []) + outros
         for h in ordem:

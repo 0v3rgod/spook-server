@@ -148,7 +148,7 @@
  },
  "subdomains": {
   "nome": "SUBDOMAINS",
-  "template": "gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver 192.0.2.1:53",
+  "template": "gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver ${SPOOK_DNS_RESOLVER:-1.1.1.1}:53",
   "timeout": 240,
   "precisa_portas": false,
   "precisa_alvo": true

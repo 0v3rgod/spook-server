@@ -15,6 +15,7 @@ import pad_store
 import horas_store
 import fcntl
 import ia_provedores
+from spook_hosts import ip as _host_ip
 
 # Load .env for Groq keys
 def _carregar_env(p: Path):
@@ -146,7 +147,7 @@ if TOKEN_SESSAO:
 _limpar_tokens_expirados()
 
 CONNECTED_CLIENTS = {}
-_REMOTO_IP_NAO_CEL = {'127.0.0.1', '192.0.2.12'}
+_REMOTO_IP_NAO_CEL = {'127.0.0.1', _host_ip('arch')}
 _remoto_sids = set()
 
 def _client_remoto():
@@ -906,7 +907,8 @@ def montar_instrucoes_ia():
 
 app = Flask(__name__)
 _CORS = [o.strip() for o in os.environ.get(
-    'SPOOK_CORS_ORIGINS', 'http://127.0.0.1:5000,http://192.0.2.10:5000,http://192.0.2.11:5000'
+    'SPOOK_CORS_ORIGINS',
+    f'http://127.0.0.1:5000,http://{_host_ip("umbrel")}:5000,http://{_host_ip("oracle")}:5000'
 ).split(',') if o.strip()]
 _ASYNC_MODE = os.environ.get('SPOOK_ASYNC_MODE', 'gevent').strip() or 'gevent'
 socketio = SocketIO(app, cors_allowed_origins=_CORS, max_http_buffer_size=25 * 1024 * 1024, async_mode=_ASYNC_MODE)
@@ -1860,7 +1862,7 @@ RELATORIOS_DIR = Path(os.environ.get(
 RELATORIOS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-ARCH_URL = os.environ.get("SPOOK_ARCH_URL", "http://192.0.2.12:5000").rstrip("/")
+ARCH_URL = (os.environ.get("SPOOK_ARCH_URL") or f"http://{_host_ip('arch')}:5000").rstrip("/")
 
 
 def _converter_no_arch(destino, nome):
