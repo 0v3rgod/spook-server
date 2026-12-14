@@ -60,6 +60,8 @@ IP_ARCH = "192.0.2.12"
 IP_UMBREL = "192.0.2.10"
 IP_ORACLE = "192.0.2.11"
 IP_POCO = "192.0.2.13"
+# Dashboard web de scans (Umbrel, tailnet) — aba RADAR do overlay.
+DASHBOARD_URL = f"http://{IP_UMBREL}:8400/"
 
 ICON = ICON_ROUND if ICON_ROUND.exists() else Path.home() / ".local/share/icons/spook.png"
 # Log de TODOS os eventos socket (catch-all). Desligado por padrao: com o socket
@@ -968,6 +970,11 @@ class SpookOverlay(Gtk.Application):
         self.ia_sessao_id = "taylor-persistent"
         pagina_ia = self._criar_pagina_ia()
         tabs.append_page(pagina_ia, _aba_icone_texto("robot", "IA"))
+        # RADAR: dashboard web de scans do Umbrel embutido no overlay
+        # (WebKitGTK 6.0 quando disponivel; senao resumo nativo via API).
+        pagina_radar = self._pagina_radar()
+        tabs.append_page(pagina_radar, _aba_icone_texto("radar", "RADAR"))
+        self._pagina_radar = pagina_radar
         self._pagina_leitor = pagina_leitor
         self._pagina_pad = pagina_pad
         self._pagina_ia = pagina_ia
@@ -1034,6 +1041,154 @@ class SpookOverlay(Gtk.Application):
             self.janela.present()
         return False
 
+    def _pagina_radar(self):
+        """Aba RADAR: dashboard de scans (Umbrel :8400) dentro do overlay.
+
+        Com webkitgtk-6.0 instalado (WebKit 6.0, GTK4) o dashboard web roda
+        embutido via WebView (atalhos, graficos e filtros incluidos). Sem o
+        pacote, cai para um resumo nativo (Gtk) alimentado por /api/summary,
+        com botoes de atualizar e de abrir o dashboard no navegador.
+        """
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        caixa.set_hexpand(True)
+        caixa.set_vexpand(True)
+        cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cab.set_margin_start(8)
+        cab.set_margin_end(8)
+        cab.set_margin_top(6)
+        titulo = Gtk.Label(label="RADAR — dashboard de scans", xalign=0)
+        try:
+            titulo.add_css_class("spook-section-title")
+        except Exception:
+            pass
+        cab.append(titulo)
+        self._radar_view = None
+        self._radar_atualizar = None
+        btn_nav = Gtk.Button(label="Abrir no navegador")
+        btn_nav.connect("clicked", lambda _b: subprocess.Popen(["xdg-open", DASHBOARD_URL]))
+        btn_att = Gtk.Button(label="↻ Atualizar")
+        cab.append(btn_att)
+        cab.append(btn_nav)
+        caixa.append(cab)
+
+        view = None
+        try:
+            gi.require_version("WebKit", "6.0")
+            from gi.repository import WebKit
+            view = WebKit.WebView()
+            view.set_hexpand(True)
+            view.set_vexpand(True)
+            try:
+                view.set_background_color(Gdk.RGBA(red=0.02, green=0.03, blue=0.04, alpha=1.0))
+            except Exception:
+                pass
+            try:
+                view.get_settings().set_property("enable-developer-extras", False)
+            except Exception:
+                pass
+
+            def _download_started(_view, download):
+                try:
+                    nome = download.get_suggested_filename() or "spook-export.csv"
+                    destino = Path.home() / "Downloads" / nome
+                    destino.parent.mkdir(parents=True, exist_ok=True)
+                    download.set_destination("file://" + str(destino))
+                except Exception:
+                    pass
+
+            try:
+                view.connect("download-started", _download_started)
+            except Exception:
+                pass
+
+            def _decidir_policy(_view, decision, tipo):
+                try:
+                    if tipo == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
+                        uri = decision.get_request().get_uri() or ""
+                        if uri and not uri.startswith(DASHBOARD_URL):
+                            subprocess.Popen(["xdg-open", uri])
+                            decision.ignore()
+                            return True
+                    decision.use()
+                except Exception:
+                    pass
+                return False
+
+            try:
+                view.connect("decide-policy", _decidir_policy)
+            except Exception:
+                pass
+            view.load_uri(DASHBOARD_URL)
+            self._radar_view = view
+            btn_att.connect("clicked", lambda _b: view.reload())
+            caixa.append(view)
+            return caixa
+        except Exception:
+            pass
+
+        # Fallback nativo (sem WebKitGTK 6.0): resumo via API do dashboard.
+        lbl = Gtk.Label(label="Carregando resumo do dashboard…", xalign=0, valign=Gtk.Align.START)
+        lbl.set_wrap(True)
+        try:
+            lbl.add_css_class("spook-note")
+        except Exception:
+            pass
+        caixa.append(self._scroll(lbl))
+
+        def _formatar(d):
+            t = d.get("totais") or {}
+            linhas = [
+                "RADAR — resumo ao vivo do dashboard (Umbrel)",
+                "",
+                f"Relatórios: {t.get('relatorios', '?')} · Dispositivos: {t.get('hosts', '?')} "
+                f"(descobertos na LAN: {t.get('descobertos', 0)}, sem scan: {t.get('hosts_sem_scan', 0)})",
+                f"Portas abertas: {t.get('portas_abertas', '?')} · Findings: {t.get('findings', '?')} "
+                f"· Investigações: {t.get('investigacoes', '?')}",
+                f"Último scan: {t.get('ultimo_scan') or '—'}",
+                "",
+                "FINDINGS",
+            ]
+            for f in (d.get("findings") or [])[:15]:
+                linhas.append(f"• [{f.get('sev', '?')}] {f.get('titulo', '')} — {f.get('alvo', '')}: {f.get('detalhe', '')}")
+            if not d.get("findings"):
+                linhas.append("• nenhum finding")
+            linhas += ["", "HOSTS"]
+            for h in d.get("hosts") or []:
+                portas = ", ".join(f"{p.get('porta')}/{p.get('proto')} {p.get('servico', '')}" for p in (h.get("portas") or []))
+                rot = h.get("ip", "?") + (f" ({h['nome']})" if h.get("nome") else "")
+                estado = " · sem scan" if h.get("sem_scan") else ""
+                linhas.append(f"• {rot} — último: {h.get('ultimo') or '—'} · scans: {h.get('scans', 0)}{estado}")
+                if portas:
+                    linhas.append(f"    {portas}")
+            invs = d.get("investigacoes") or []
+            if invs:
+                linhas += ["", "INVESTIGAÇÕES"]
+                for i in invs[:10]:
+                    linhas.append(f"• {i.get('nome', '')} — {i.get('total', 0)} scan(s), último {i.get('ultimo', '')}")
+            linhas += ["",
+                       "Para o dashboard completo (mapa, gráficos, filtros e atalhos), instale o pacote webkitgtk-6.0 "
+                       "e reinicie o overlay — ou use “Abrir no navegador”. "
+                       "(sudo pacman -S webkitgtk-6.0)"]
+            return "\n".join(linhas)
+
+        def _atualizar_nativo(*_a):
+            def _busca():
+                try:
+                    with urllib.request.urlopen(DASHBOARD_URL + "api/summary", timeout=10) as r:
+                        dados = json.loads(r.read().decode("utf-8", "replace"))
+                    texto = _formatar(dados)
+                except Exception as e:
+                    texto = (f"Dashboard indisponível em {DASHBOARD_URL}\n({e})\n\n"
+                             "Confira se o spook-dashboard está ativo no Umbrel e a tailnet está conectada.")
+                GLib.idle_add(lambda: lbl.set_text(texto))
+
+            threading.Thread(target=_busca, daemon=True).start()
+
+        self._radar_atualizar = _atualizar_nativo
+        btn_att.connect("clicked", _atualizar_nativo)
+        _atualizar_nativo()
+        return caixa
+
     def _ao_trocar_aba(self, _nb, pagina, _indice):
         # entrar na aba PAD ja' mostra o estado mais novo (o poll de 20 s cobre o resto)
         try:
@@ -1046,6 +1201,28 @@ class SpookOverlay(Gtk.Application):
         try:
             if pagina is getattr(self, "_pagina_hub_widget", None):
                 self._scroll_chat_fim(force=True)
+        except Exception:
+            pass
+        # RADAR: ao voltar, o dashboard embutido rebusca sem perder filtros;
+        # no fallback nativo, recarrega o resumo via API.
+        try:
+            if pagina is getattr(self, "_pagina_radar", None):
+                view_r = getattr(self, "_radar_view", None)
+                if view_r is not None:
+                    if not view_r.get_uri():
+                        view_r.load_uri(DASHBOARD_URL)
+                    else:
+                        def _cb_radar(_v, _res, _u):
+                            try:
+                                _v.evaluate_javascript_finish(_res)
+                            except Exception:
+                                pass
+
+                        view_r.evaluate_javascript(
+                            "try{renderDash();loadReports();}catch(e){}", -1, None,
+                            None, None, _cb_radar, None)
+                elif getattr(self, "_radar_atualizar", None):
+                    self._radar_atualizar()
         except Exception:
             pass
 
