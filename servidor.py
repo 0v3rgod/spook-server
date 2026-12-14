@@ -60,6 +60,8 @@ import json
 import re
 import hmac
 import shlex
+import ipaddress
+import fnmatch
 import select
 import fcntl
 import struct
@@ -825,6 +827,28 @@ FICHAS_SCANS = {
 # para espacos e o template itera com for.
 SCANS_LOOP_PORTA = set()
 
+# Allowlist de alvos de scan: redes privadas, loopback, link-local e o tailnet
+# (CGNAT 100.64.0.0/10), alem de padroes liberados em SPOOK_SCAN_ALLOWLIST
+# (ex.: "192.168.56.*,alvo.lab"). O alvo vem de um tool_call da IA (texto nao
+# confiavel): sem isso o modelo poderia apontar o scan para a internet aberta.
+_ALLOWLIST_EXTRA = [a.strip() for a in os.environ.get("SPOOK_SCAN_ALLOWLIST", "").split(",") if a.strip()]
+_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _alvo_permitido(alvo: str):
+    alvo = (alvo or "").strip()
+    if not alvo:
+        return False, "Alvo vazio."
+    if any(fnmatch.fnmatch(alvo, padrao) for padrao in _ALLOWLIST_EXTRA):
+        return True, ""
+    try:
+        ip = ipaddress.ip_address(alvo)
+    except ValueError:
+        return False, "Alvo deve ser IP de rede privada/tailnet (hostname: libere em SPOOK_SCAN_ALLOWLIST)."
+    if ip.is_loopback or ip.is_private or ip.is_link_local or ip in _TAILNET:
+        return True, ""
+    return False, "Alvo fora da allowlist (rede privada/tailnet apenas)."
+
 
 def executar_scan_ia(nome_scan, alvo="", portas=""):
     """Executa um scan do catálogo no Arch e devolve resultado."""
@@ -833,6 +857,10 @@ def executar_scan_ia(nome_scan, alvo="", portas=""):
         return {"ok": False, "erro": f"Scan não encontrado: {nome_scan}"}
     if "{alvo}" in cmd_template and not alvo:
         return {"ok": False, "erro": "Scan requer alvo."}
+    if "{alvo}" in cmd_template:
+        permitido, motivo = _alvo_permitido(alvo)
+        if not permitido:
+            return {"ok": False, "erro": motivo}
     if "{portas}" in cmd_template and not portas:
         portas = "80,443,445,3389"
     if nome_scan in SCANS_LOOP_PORTA:
