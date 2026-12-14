@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import colorsys
 import datetime
 import json
 import os
@@ -11,6 +12,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -21,7 +23,15 @@ import socketio
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gsk, Graphene, Gtk, Pango
+
+try:
+    import cairo
+    gi.require_foreign("cairo")
+except Exception:
+    cairo = None
 
 import sys
 PANEL_MODE = "--panel" in sys.argv
@@ -970,8 +980,8 @@ class SpookOverlay(Gtk.Application):
         self.ia_sessao_id = "taylor-persistent"
         pagina_ia = self._criar_pagina_ia()
         tabs.append_page(pagina_ia, _aba_icone_texto("robot", "IA"))
-        # RADAR: dashboard web de scans do Umbrel embutido no overlay
-        # (WebKitGTK 6.0 quando disponivel; senao resumo nativo via API).
+        # RADAR: dashboard de scans 100% nativo no overlay (sem navegador),
+        # alimentado pelas APIs do spook-dashboard no Umbrel.
         pagina_radar = self._pagina_radar()
         tabs.append_page(pagina_radar, _aba_icone_texto("radar", "RADAR"))
         self._pagina_radar = pagina_radar
@@ -1041,154 +1051,1194 @@ class SpookOverlay(Gtk.Application):
             self.janela.present()
         return False
 
-    def _pagina_radar(self):
-        """Aba RADAR: dashboard de scans (Umbrel :8400) dentro do overlay.
+    # ---------- RADAR: dashboard nativo (overlay) ----------
+    _RADAR_CORES_TIPO = {"gateway": "#FFC400", "server": "#5CE1E6",
+                         "notebook": "#B388FF", "phone": "#00C853",
+                         "printer": "#FF6B9D", "host": "#90A4AE"}
+    _RADAR_CORES_SEV = {"Crítico": "#FF3B3B", "Alto": "#FF6B4A", "Médio": "#FFC400",
+                        "Baixo": "#5CE1E6", "Info": "#7C8A99"}
 
-        Com webkitgtk-6.0 instalado (WebKit 6.0, GTK4) o dashboard web roda
-        embutido via WebView (atalhos, graficos e filtros incluidos). Sem o
-        pacote, cai para um resumo nativo (Gtk) alimentado por /api/summary,
-        com botoes de atualizar e de abrir o dashboard no navegador.
+    def _radar_hex(self, nome):
+        h = 0
+        for ch in str(nome or ""):
+            h = (h * 31 + ord(ch)) % 360
+        r, g, b = colorsys.hls_to_rgb(h / 360.0, 0.65, 0.70)
+        return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+    def _radar_relativo(self, s):
+        if not s:
+            return "—"
+        dt = None
+        for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+            try:
+                dt = datetime.datetime.strptime(s, fmt)
+                break
+            except Exception:
+                pass
+        if dt is None:
+            m = __import__("re").match(r"^(\d{2})/(\d{2}) (\d{2}):(\d{2})$", s)
+            if not m:
+                return s
+            try:
+                agora = datetime.datetime.now()
+                dt = datetime.datetime(agora.year, int(m.group(2)), int(m.group(1)),
+                                       int(m.group(3)), int(m.group(4)))
+                if dt > agora:
+                    dt = dt.replace(year=dt.year - 1)
+            except Exception:
+                return s
+        seg = max(0.0, (datetime.datetime.now() - dt).total_seconds())
+        if seg < 60:
+            return "agora"
+        if seg < 3600:
+            return f"há {int(seg // 60)}min"
+        if seg < 86400:
+            return f"há {int(seg // 3600)}h"
+        return f"há {int(seg // 86400)}d"
+
+    def _radar_get_json(self, caminho):
+        with urllib.request.urlopen(DASHBOARD_URL + caminho, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+
+    def _radar_status(self, texto):
+        lbl = (getattr(self, "_radar_u", {}) or {}).get("status")
+        if lbl is not None:
+            lbl.set_text(texto)
+
+    def _radar_def_status(self, texto):
+        self._radar_status(texto)
+        return False
+
+    def _pagina_radar(self):
+        """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
+
+        Busca/filtros, cards, mapa de rede clicavel, findings com donut,
+        investigacoes, relatorios paginados, graficos (perfis, servicos,
+        historico barras/area), hosts, estado do hub e exportacao CSV.
+        Detalhes abrem em janelas proprias (host/relatorio/ajuda) e as
+        secoes secundarias sao retrateis (Gtk.Expander).
         """
-        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._radar_state = {"q": "", "perfil": "", "inv": "", "host": "",
+                             "sev": "TODAS", "offset": 0, "limite": 25,
+                             "auto": True, "hist": "barras"}
+        self._radar_u = {}
+        self._radar_ocupado = False
+        self._radar_summary = None
+        self._radar_hist_data = []
+        self._radar_report_bases = []
+        self._radar_bar_seq = 0
+        self._radar_wins = []
+        u = self._radar_u
+
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         caixa.set_hexpand(True)
         caixa.set_vexpand(True)
+
         cab = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        cab.set_margin_start(8)
-        cab.set_margin_end(8)
-        cab.set_margin_top(6)
+        cab.set_margin_start(10)
+        cab.set_margin_end(10)
+        cab.set_margin_top(8)
         titulo = Gtk.Label(label="RADAR — dashboard de scans", xalign=0)
-        try:
-            titulo.add_css_class("spook-section-title")
-        except Exception:
-            pass
+        titulo.add_css_class("spook-section-title")
         cab.append(titulo)
-        self._radar_view = None
-        self._radar_atualizar = None
+        btn_att = Gtk.Button(label="↻ Atualizar (r)")
+        btn_att.connect("clicked", lambda _b: self._radar_refresh())
+        btn_auto = Gtk.Button(label="Auto: ligado (a)")
+        btn_auto.connect("clicked", lambda _b: self._radar_trocar_auto())
+        btn_help = Gtk.Button(label="Ajuda (?)")
+        btn_help.connect("clicked", lambda _b: self._radar_open_help())
         btn_nav = Gtk.Button(label="Abrir no navegador")
         btn_nav.connect("clicked", lambda _b: subprocess.Popen(["xdg-open", DASHBOARD_URL]))
-        btn_att = Gtk.Button(label="↻ Atualizar")
         cab.append(btn_att)
+        cab.append(btn_auto)
+        cab.append(btn_help)
         cab.append(btn_nav)
+        u["btn_auto"] = btn_auto
         caixa.append(cab)
 
-        view = None
-        try:
-            gi.require_version("WebKit", "6.0")
-            from gi.repository import WebKit
-            view = WebKit.WebView()
-            view.set_hexpand(True)
-            view.set_vexpand(True)
+        filtros = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        filtros.set_margin_start(10)
+        filtros.set_margin_end(10)
+        busca = Gtk.SearchEntry()
+        busca.set_size_request(220, -1)
+        busca.set_placeholder_text("Buscar… ( / )")
+        busca.set_hexpand(True)
+        busca.connect("search-changed", lambda _e: self._radar_agendar_busca())
+        busca.connect("activate", lambda _e: self._radar_refresh())
+        filtros.append(busca)
+        u["busca"] = busca
+
+        def _dropdown(chave, rotulo):
+            modelo = Gtk.StringList.new([""])
+            dd = Gtk.DropDown(model=modelo)
+            dd.set_size_request(150, -1)
             try:
-                view.set_background_color(Gdk.RGBA(red=0.02, green=0.03, blue=0.04, alpha=1.0))
+                dd.set_tooltip_text(rotulo)
             except Exception:
                 pass
-            try:
-                view.get_settings().set_property("enable-developer-extras", False)
-            except Exception:
-                pass
+            dd.connect("notify::selected", lambda *_a: self._radar_filtro_mudou(chave))
+            u[chave + "_dd"] = dd
+            u[chave + "_modelo"] = modelo
+            return dd
 
-            def _download_started(_view, download):
-                try:
-                    nome = download.get_suggested_filename() or "spook-export.csv"
-                    destino = Path.home() / "Downloads" / nome
-                    destino.parent.mkdir(parents=True, exist_ok=True)
-                    download.set_destination("file://" + str(destino))
-                except Exception:
-                    pass
+        filtros.append(_dropdown("perfil", "Perfil do scan"))
+        filtros.append(_dropdown("inv", "Investigação"))
+        host_entry = Gtk.Entry()
+        host_entry.set_size_request(160, -1)
+        host_entry.set_placeholder_text("Host/IP alvo ou executor")
+        host_entry.connect("changed", lambda _e: self._radar_agendar_busca())
+        filtros.append(host_entry)
+        u["host_entry"] = host_entry
+        caixa.append(filtros)
 
-            try:
-                view.connect("download-started", _download_started)
-            except Exception:
-                pass
+        cards_box = Gtk.FlowBox()
+        cards_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        cards_box.set_max_children_per_line(3)
+        cards_box.set_min_children_per_line(2)
+        cards_box.set_homogeneous(True)
+        cards_box.set_row_spacing(8)
+        cards_box.set_column_spacing(8)
+        cards_box.set_margin_start(10)
+        cards_box.set_margin_end(10)
+        u["cards"] = {}
+        for chave, rotulo in (("relatorios", "RELATÓRIOS"), ("hosts", "DISPOSITIVOS"),
+                              ("portas_abertas", "PORTAS ABERTAS"), ("findings", "FINDINGS"),
+                              ("investigacoes", "INVESTIGAÇÕES"), ("ultimo_scan", "ÚLTIMO SCAN")):
+            valor = Gtk.Label(label="—", xalign=0)
+            valor.set_markup('<span size="18000" weight="bold">—</span>')
+            card = self._card(rotulo, [valor])
+            card.set_size_request(160, -1)
+            cards_box.append(card)
+            u["cards"][chave] = valor
+        caixa.append(cards_box)
 
-            def _decidir_policy(_view, decision, tipo):
-                try:
-                    if tipo == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
-                        uri = decision.get_request().get_uri() or ""
-                        if uri and not uri.startswith(DASHBOARD_URL):
-                            subprocess.Popen(["xdg-open", uri])
-                            decision.ignore()
-                            return True
-                    decision.use()
-                except Exception:
-                    pass
-                return False
+        status_lbl = Gtk.Label(label="Carregando dashboard…", xalign=0)
+        status_lbl.add_css_class("spook-note")
+        status_lbl.set_margin_start(10)
+        caixa.append(status_lbl)
+        u["status"] = status_lbl
 
-            try:
-                view.connect("decide-policy", _decidir_policy)
-            except Exception:
-                pass
-            view.load_uri(DASHBOARD_URL)
-            self._radar_view = view
-            btn_att.connect("clicked", lambda _b: view.reload())
-            caixa.append(view)
-            return caixa
-        except Exception:
-            pass
+        conteudo = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        conteudo.set_margin_start(10)
+        conteudo.set_margin_end(10)
+        conteudo.set_margin_bottom(12)
 
-        # Fallback nativo (sem WebKitGTK 6.0): resumo via API do dashboard.
-        lbl = Gtk.Label(label="Carregando resumo do dashboard…", xalign=0, valign=Gtk.Align.START)
-        lbl.set_wrap(True)
-        try:
-            lbl.add_css_class("spook-note")
-        except Exception:
-            pass
-        caixa.append(self._scroll(lbl))
+        # Mapa de rede (retratil)
+        mapa_flow = Gtk.FlowBox()
+        mapa_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        mapa_flow.set_max_children_per_line(3)
+        mapa_flow.set_min_children_per_line(1)
+        mapa_flow.set_homogeneous(True)
+        mapa_flow.set_row_spacing(6)
+        mapa_flow.set_column_spacing(6)
+        mapa_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        rede_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        rede_lbl.add_css_class("spook-note")
+        mapa_box.append(mapa_flow)
+        mapa_box.append(rede_lbl)
+        exp_mapa = Gtk.Expander(label="Mapa de rede")
+        exp_mapa.set_expanded(True)
+        exp_mapa.set_child(mapa_box)
+        conteudo.append(exp_mapa)
+        u["mapa_flow"] = mapa_flow
+        u["rede_lbl"] = rede_lbl
+        u["sec_mapa"] = exp_mapa
 
-        def _formatar(d):
-            t = d.get("totais") or {}
-            linhas = [
-                "RADAR — resumo ao vivo do dashboard (Umbrel)",
-                "",
-                f"Relatórios: {t.get('relatorios', '?')} · Dispositivos: {t.get('hosts', '?')} "
-                f"(descobertos na LAN: {t.get('descobertos', 0)}, sem scan: {t.get('hosts_sem_scan', 0)})",
-                f"Portas abertas: {t.get('portas_abertas', '?')} · Findings: {t.get('findings', '?')} "
-                f"· Investigações: {t.get('investigacoes', '?')}",
-                f"Último scan: {t.get('ultimo_scan') or '—'}",
-                "",
-                "FINDINGS",
-            ]
-            for f in (d.get("findings") or [])[:15]:
-                linhas.append(f"• [{f.get('sev', '?')}] {f.get('titulo', '')} — {f.get('alvo', '')}: {f.get('detalhe', '')}")
-            if not d.get("findings"):
-                linhas.append("• nenhum finding")
-            linhas += ["", "HOSTS"]
-            for h in d.get("hosts") or []:
-                portas = ", ".join(f"{p.get('porta')}/{p.get('proto')} {p.get('servico', '')}" for p in (h.get("portas") or []))
-                rot = h.get("ip", "?") + (f" ({h['nome']})" if h.get("nome") else "")
-                estado = " · sem scan" if h.get("sem_scan") else ""
-                linhas.append(f"• {rot} — último: {h.get('ultimo') or '—'} · scans: {h.get('scans', 0)}{estado}")
-                if portas:
-                    linhas.append(f"    {portas}")
-            invs = d.get("investigacoes") or []
-            if invs:
-                linhas += ["", "INVESTIGAÇÕES"]
-                for i in invs[:10]:
-                    linhas.append(f"• {i.get('nome', '')} — {i.get('total', 0)} scan(s), último {i.get('ultimo', '')}")
-            linhas += ["",
-                       "Para o dashboard completo (mapa, gráficos, filtros e atalhos), instale o pacote webkitgtk-6.0 "
-                       "e reinicie o overlay — ou use “Abrir no navegador”. "
-                       "(sudo pacman -S webkitgtk-6.0)"]
-            return "\n".join(linhas)
+        # Findings (fixo) + donut
+        f_titulo = Gtk.Label(label="FINDINGS", xalign=0)
+        f_titulo.add_css_class("spook-section-title")
+        conteudo.append(f_titulo)
+        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        conteudo.append(chips)
+        u["chips"] = chips
+        f_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        findings_lb = Gtk.ListBox()
+        findings_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        findings_lb.set_hexpand(True)
+        findings_lb.set_size_request(540, -1)
+        findings_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_finding(row))
+        f_row.append(findings_lb)
+        donut = Gtk.DrawingArea()
+        donut.set_size_request(132, 132)
+        donut.set_draw_func(self._radar_desenhar_donut, None)
+        f_row.append(donut)
+        u["findings_lb"] = findings_lb
+        u["donut"] = donut
+        u["finding_bases"] = []
+        conteudo.append(f_row)
+        u["sec_findings"] = f_titulo
 
-        def _atualizar_nativo(*_a):
-            def _busca():
-                try:
-                    with urllib.request.urlopen(DASHBOARD_URL + "api/summary", timeout=10) as r:
-                        dados = json.loads(r.read().decode("utf-8", "replace"))
-                    texto = _formatar(dados)
-                except Exception as e:
-                    texto = (f"Dashboard indisponível em {DASHBOARD_URL}\n({e})\n\n"
-                             "Confira se o spook-dashboard está ativo no Umbrel e a tailnet está conectada.")
-                GLib.idle_add(lambda: lbl.set_text(texto))
+        # Investigações (retratil)
+        invest_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        exp_inv = Gtk.Expander(label="Investigações")
+        exp_inv.set_expanded(True)
+        exp_inv.set_child(invest_box)
+        conteudo.append(exp_inv)
+        u["invest_box"] = invest_box
+        u["sec_invest"] = exp_inv
 
-            threading.Thread(target=_busca, daemon=True).start()
+        # Relatórios (fixo, paginado)
+        r_titulo = Gtk.Label(label="RELATÓRIOS RECENTES", xalign=0)
+        r_titulo.add_css_class("spook-section-title")
+        conteudo.append(r_titulo)
+        reports_lb = Gtk.ListBox()
+        reports_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        reports_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_report(row))
+        conteudo.append(reports_lb)
+        u["reports_lb"] = reports_lb
+        u["sec_reports"] = r_titulo
+        pager = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_prev = Gtk.Button(label="◀ Anterior (p)")
+        btn_prev.connect("clicked", lambda _b: self._radar_pagina(-1))
+        info = Gtk.Label(label="")
+        btn_next = Gtk.Button(label="Próxima (n) ▶")
+        btn_next.connect("clicked", lambda _b: self._radar_pagina(1))
+        pager.append(btn_prev)
+        pager.append(info)
+        pager.append(btn_next)
+        conteudo.append(pager)
+        u["btn_prev"] = btn_prev
+        u["btn_next"] = btn_next
+        u["reports_info"] = info
 
-        self._radar_atualizar = _atualizar_nativo
-        btn_att.connect("clicked", _atualizar_nativo)
-        _atualizar_nativo()
+        # Perfis / Serviços / Histórico (retrateis, lado a lado quando cabe)
+        exp_perfis = Gtk.Expander(label="Perfis mais usados")
+        exp_perfis.set_expanded(True)
+        perfis_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        exp_perfis.set_child(perfis_box)
+        u["perfis_box"] = perfis_box
+
+        hist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hist_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._radar_btn_barras = Gtk.Button(label="Barras")
+        self._radar_btn_barras.add_css_class("spook-tab-on")
+        self._radar_btn_barras.connect("clicked", lambda _b: self._radar_trocar_hist("barras"))
+        self._radar_btn_area = Gtk.Button(label="Área (t)")
+        self._radar_btn_area.add_css_class("spook-tab")
+        self._radar_btn_area.connect("clicked", lambda _b: self._radar_trocar_hist("area"))
+        hist_toggle.append(self._radar_btn_barras)
+        hist_toggle.append(self._radar_btn_area)
+        hist_area = Gtk.DrawingArea()
+        hist_area.set_content_height(150)
+        hist_area.set_hexpand(True)
+        hist_area.set_draw_func(self._radar_desenhar_hist, None)
+        hist_box.append(hist_toggle)
+        hist_box.append(hist_area)
+        exp_hist = Gtk.Expander(label="Histórico de scans (30 dias)")
+        exp_hist.set_expanded(True)
+        exp_hist.set_child(hist_box)
+        u["hist_area"] = hist_area
+        u["sec_hist"] = exp_hist
+
+        grade = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        exp_perfis.set_hexpand(True)
+        exp_hist.set_hexpand(True)
+        grade.append(exp_perfis)
+        grade.append(exp_hist)
+        conteudo.append(grade)
+
+        exp_serv = Gtk.Expander(label="Serviços mais vistos")
+        exp_serv.set_expanded(True)
+        serv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        exp_serv.set_child(serv_box)
+        conteudo.append(exp_serv)
+        u["serv_box"] = serv_box
+
+        # Hosts (fixo)
+        h_titulo = Gtk.Label(label="HOSTS E PORTAS", xalign=0)
+        h_titulo.add_css_class("spook-section-title")
+        conteudo.append(h_titulo)
+        hosts_lb = Gtk.ListBox()
+        hosts_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        hosts_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_host(row))
+        conteudo.append(hosts_lb)
+        u["hosts_lb"] = hosts_lb
+        u["host_ips"] = []
+        u["sec_hosts"] = h_titulo
+
+        # Exportar + hub (retratil, comeca fechado)
+        exp_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for tipo, rotulo in (("findings", "CSV findings"), ("reports", "CSV relatórios"),
+                             ("hosts", "CSV hosts")):
+            b = Gtk.Button(label=rotulo)
+            b.connect("clicked", lambda _b, t=tipo: self._radar_export(t))
+            exp_box.append(b)
+        hub_lbl = Gtk.Label(label="", xalign=0, wrap=True)
+        hub_lbl.add_css_class("spook-note")
+        hub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hub_box.append(exp_box)
+        hub_box.append(hub_lbl)
+        exp_hub = Gtk.Expander(label="Estado do hub / exportar CSV")
+        exp_hub.set_expanded(False)
+        exp_hub.set_child(hub_box)
+        conteudo.append(exp_hub)
+        u["hub_lbl"] = hub_lbl
+        u["sec_hub"] = exp_hub
+
+        hints = Gtk.Label(
+            label="Teclas: / buscar · ? ajuda · j/k navegar relatórios · Enter abrir · n/p páginas · "
+                  "r atualizar · a auto · t gráfico · 1–6 seções · Esc fechar janela",
+            xalign=0, wrap=True)
+        hints.add_css_class("spook-note")
+        conteudo.append(hints)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_hexpand(True)
+        scroll.set_vexpand(True)
+        scroll.set_child(conteudo)
+        caixa.append(scroll)
+        u["scroll"] = scroll
+
+        teclado = Gtk.EventControllerKey()
+        teclado.connect("key-pressed", self._radar_tecla)
+        caixa.add_controller(teclado)
+
+        GLib.timeout_add_seconds(60, self._radar_auto_tick)
+        self._radar_atualizar = lambda *_a: self._radar_refresh()
+        self._radar_refresh()
         return caixa
 
+    def _radar_auto_tick(self):
+        try:
+            if (getattr(self, "_radar_state", {}) or {}).get("auto"):
+                self._radar_refresh()
+        except Exception:
+            pass
+        return True
+
+    def _radar_trocar_auto(self):
+        st = self._radar_state
+        st["auto"] = not st.get("auto", True)
+        lbl = "Auto: ligado (a)" if st["auto"] else "Auto: desligado (a)"
+        try:
+            self._radar_u["btn_auto"].set_label(lbl)
+        except Exception:
+            pass
+        self._radar_status(lbl)
+        if st["auto"]:
+            self._radar_refresh()
+
+    def _radar_trocar_hist(self, tipo):
+        try:
+            self._radar_state["hist"] = tipo
+            self._radar_btn_barras.set_css_classes(["spook-tab-on"] if tipo == "barras" else ["spook-tab"])
+            self._radar_btn_area.set_css_classes(["spook-tab-on"] if tipo == "area" else ["spook-tab"])
+            self._radar_u["hist_area"].queue_draw()
+        except Exception:
+            pass
+
+    def _radar_agendar_busca(self):
+        u = getattr(self, "_radar_u", {}) or {}
+        antigo = u.get("debounce")
+        if antigo:
+            try:
+                GLib.source_remove(antigo)
+            except Exception:
+                pass
+
+        def _dispara():
+            u["debounce"] = None
+            st = self._radar_state
+            try:
+                st["q"] = u["busca"].get_text().strip()
+            except Exception:
+                pass
+            try:
+                st["host"] = u["host_entry"].get_text().strip()
+            except Exception:
+                pass
+            st["offset"] = 0
+            self._radar_refresh()
+            return False
+
+        u["debounce"] = GLib.timeout_add(300, _dispara)
+
+    def _radar_filtro_mudou(self, chave):
+        u = getattr(self, "_radar_u", {}) or {}
+        if u.get("populando"):
+            return
+        modelo = u.get(chave + "_modelo")
+        dd = u.get(chave + "_dd")
+        valor = ""
+        try:
+            valor = modelo.get_string(dd.get_selected()) or ""
+        except Exception:
+            valor = ""
+        self._radar_state[chave] = valor
+        self._radar_state["offset"] = 0
+        self._radar_refresh()
+
+    def _radar_pagina(self, delta):
+        st = self._radar_state
+        st["offset"] = max(0, int(st.get("offset", 0)) + delta * int(st.get("limite", 25)))
+        self._radar_refresh()
+
+    def _radar_refresh(self):
+        if getattr(self, "_radar_ocupado", False):
+            return
+        self._radar_ocupado = True
+        st = dict(self._radar_state)
+
+        def _busca():
+            try:
+                qs = urllib.parse.urlencode({
+                    "q": st.get("q", ""), "perfil": st.get("perfil", ""),
+                    "investigation": st.get("inv", ""), "host": st.get("host", ""),
+                    "limite": st.get("limite", 25), "offset": st.get("offset", 0)})
+                resumo = self._radar_get_json("api/summary")
+                try:
+                    status_hub = self._radar_get_json("api/status")
+                except Exception:
+                    status_hub = {}
+                reports = self._radar_get_json("api/reports?" + qs)
+                GLib.idle_add(self._radar_aplicar, resumo, status_hub, reports)
+            except Exception as e:
+                GLib.idle_add(self._radar_def_status, f"Falha ao buscar o dashboard: {e}")
+            finally:
+                self._radar_ocupado = False
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_popular(self, chave, valores):
+        u = self._radar_u
+        atual = self._radar_state.get(chave, "")
+        u["populando"] = True
+        try:
+            modelo = Gtk.StringList.new([""] + [str(v) for v in valores])
+            u[chave + "_modelo"] = modelo
+            dd = u[chave + "_dd"]
+            dd.set_model(modelo)
+            idx = 0
+            for i in range(modelo.get_n_items()):
+                if (modelo.get_string(i) or "") == atual:
+                    idx = i
+                    break
+            dd.set_selected(idx)
+        except Exception:
+            pass
+        finally:
+            u["populando"] = False
+
+    def _radar_limpar_lista(self, lb):
+        try:
+            while True:
+                row = lb.get_row_at_index(0)
+                if row is None:
+                    break
+                lb.remove(row)
+        except Exception:
+            pass
+
+    def _radar_linha(self, textos):
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+        for txt, props in textos:
+            lbl = Gtk.Label(label=txt or "", xalign=0)
+            for k, v in (props or {}).items():
+                try:
+                    if k == "hexpand":
+                        lbl.set_hexpand(bool(v))
+                    elif k == "wrap":
+                        lbl.set_wrap(bool(v))
+                    elif k == "tooltip":
+                        lbl.set_tooltip_text(str(v))
+                    elif k == "markup":
+                        lbl.set_markup(txt if v is True else str(v))
+                    elif k == "width":
+                        lbl.set_size_request(int(v), -1)
+                    elif k == "ellipsize":
+                        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                except Exception:
+                    pass
+            box.append(lbl)
+        return box
+
+    def _radar_aplicar(self, resumo, status_hub, reports):
+        try:
+            self._radar_aplicar_inner(resumo, status_hub, reports)
+        except Exception as e:
+            self._radar_status(f"Erro ao montar o RADAR: {e}")
+        return False
+
+    def _radar_aplicar_inner(self, resumo, status_hub, reports):
+        u = self._radar_u
+        st = self._radar_state
+        self._radar_summary = resumo
+        self._radar_hist_data = resumo.get("historico") or []
+        t = resumo.get("totais") or {}
+        for chave, rotulo in (("relatorios", "RELATÓRIOS"), ("hosts", "DISPOSITIVOS"),
+                               ("portas_abertas", "PORTAS"), ("findings", "FINDINGS"),
+                               ("investigacoes", "INVESTIGAÇÕES"), ("ultimo_scan", "")):
+            try:
+                valor = t.get(chave, "—")
+                u["cards"][chave].set_markup(
+                    '<span size="18000" weight="bold">%s</span>' % GLib.markup_escape_text(str(valor), -1))
+            except Exception:
+                pass
+        rede = resumo.get("rede") or {}
+        u["rede_lbl"].set_text(
+            (f'{rede.get("total", 0)} dispositivo(s) no snapshot da LAN '
+             f'(gerado em {rede.get("gerado_em") or "—"}) · {t.get("hosts_sem_scan", 0)} sem scan ainda · '
+             f'tracejado/sem scan = só descoberto')
+            if rede.get("total") else
+            "Snapshot de descoberta LAN não carregado — rode atualizar_rede.py no Arch.")
+        meta = (reports or {}).get("meta") or {}
+        self._radar_popular("perfil", meta.get("perfis") or [])
+        self._radar_popular("inv", meta.get("investigacoes") or [])
+        self._radar_reconstruir_mapa(resumo)
+        self._radar_reconstruir_findings(resumo)
+        self._radar_reconstruir_invest(resumo)
+        self._radar_reconstruir_reports(reports or {})
+        self._radar_reconstruir_barras(u["perfis_box"], resumo.get("perfis") or [], "nome")
+        self._radar_reconstruir_barras(u["serv_box"], resumo.get("top_portas") or [], "servico")
+        u["hist_area"].queue_draw()
+        self._radar_reconstruir_hosts(resumo)
+        sh = status_hub or {}
+        linhas_hub = [
+            f"Umbrel (hub): {'online' if sh.get('umbrel_relay') else 'offline'} · "
+            f"Oracle: {'online' if sh.get('oracle') else 'offline'} · "
+            f"Arch: {'online' if sh.get('arch') else 'offline'}",
+            f"Memória: {sh.get('mem_pct', '?')}% · Disco: {sh.get('disco_pct', '?')}% · "
+            f"Load: {', '.join(str(x) for x in (sh.get('load') or []))}",
+            f"Arquivos de relatório: {sh.get('relatorios_arquivos', '?')} · "
+            f"Notas SCANS no PAD: {sh.get('notas_scans_pad', '?')} · "
+            f"Dashboard no ar há {(sh.get('uptime_s', 0) or 0) // 3600}h{((sh.get('uptime_s', 0) or 0) % 3600) // 60}m",
+        ]
+        u["hub_lbl"].set_text(chr(10).join(linhas_hub))
+        self._radar_status("Atualizado " + datetime.datetime.now().strftime("%H:%M:%S"))
+
+    def _radar_reconstruir_mapa(self, resumo):
+        flow = self._radar_u["mapa_flow"]
+        self._clear(flow)
+        hosts = resumo.get("hosts") or []
+        gw = next((h for h in hosts if h.get("ip") == "192.0.2.1"), None)
+        outros = [h for h in hosts if h is not gw]
+        ordem = ([gw] if gw else []) + outros
+        for h in ordem:
+            cor = self._RADAR_CORES_TIPO.get(h.get("tipo", "host"), "#90A4AE")
+            nome = h.get("nome") or h.get("ip", "?")
+            titulo_m = '<span foreground="%s">●</span> <b>%s</b>' % (
+                cor, GLib.markup_escape_text(str(nome), -1))
+            if h.get("sem_scan"):
+                sub = f"{h.get('ip', '')} · sem scan"
+            else:
+                svcs = " ".join(f"{p.get('porta')}/{p.get('servico', '')}" for p in (h.get("portas") or [])[:3])
+                sub = ((h.get("ip", "") + " " + svcs).strip() if h.get("nome") else svcs)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            box.set_size_request(200, -1)
+            box.set_margin_start(8)
+            box.set_margin_end(8)
+            box.set_margin_top(6)
+            box.set_margin_bottom(6)
+            l1 = Gtk.Label(xalign=0)
+            l1.set_markup(titulo_m)
+            l1.set_size_request(190, -1)
+            l1.set_ellipsize(Pango.EllipsizeMode.END)
+            box.append(l1)
+            l2 = Gtk.Label(label=sub or "", xalign=0)
+            l2.add_css_class("spook-note")
+            l2.set_size_request(190, -1)
+            l2.set_ellipsize(Pango.EllipsizeMode.END)
+            box.append(l2)
+            btn = Gtk.Button(child=box)
+            if h.get("sem_scan"):
+                prov = Gtk.CssProvider()
+                prov.load_from_data(b"button { border: 1px dashed #90A4AE; }")
+                btn.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            btn.connect("clicked", lambda _b, ip=h.get("ip", ""): self._radar_open_host(ip))
+            flow.append(btn)
+
+    def _radar_reconstruir_findings(self, resumo):
+        u = self._radar_u
+        st = self._radar_state
+        cont = resumo.get("findings_por_sev") or {}
+        todos = resumo.get("findings") or []
+        self._clear(u["chips"])
+        for sev in ("TODAS", "Crítico", "Alto", "Médio", "Baixo", "Info"):
+            n = len(todos) if sev == "TODAS" else int(cont.get(sev, 0))
+            b = Gtk.Button(label=f"{sev} ({n})")
+            b.add_css_class("spook-tab-on" if st.get("sev") == sev else "spook-tab")
+            b.connect("clicked", lambda _b, s=sev: self._radar_set_sev(s))
+            u["chips"].append(b)
+        lb = u["findings_lb"]
+        self._radar_limpar_lista(lb)
+        u["finding_bases"] = []
+        lista = todos if st.get("sev") == "TODAS" else [f for f in todos if f.get("sev") == st.get("sev")]
+        for f in lista:
+            cor = self._RADAR_CORES_SEV.get(f.get("sev", ""), "#90A4AE")
+            pill = '<span foreground="%s"><b>[%s]</b></span>' % (
+                cor, GLib.markup_escape_text(str(f.get("sev", "?")), -1))
+            txt = "%s <b>%s</b> — %s: %s" % (
+                pill, GLib.markup_escape_text(str(f.get("titulo", "")), -1),
+                GLib.markup_escape_text(str(f.get("alvo", "")), -1),
+                GLib.markup_escape_text(str(f.get("detalhe", "")), -1))
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([(txt, {"markup": True, "hexpand": True, "ellipsize": True})]))
+            lb.append(row)
+            u["finding_bases"].append(f.get("evidencia") or "")
+        if not lista:
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([("Nenhum finding para este filtro.", {})]))
+            lb.append(row)
+            u["finding_bases"].append("")
+        try:
+            u["donut"].queue_draw()
+        except Exception:
+            pass
+
+    def _radar_set_sev(self, sev):
+        self._radar_state["sev"] = sev
+        if self._radar_summary:
+            self._radar_reconstruir_findings(self._radar_summary)
+
+    def _radar_ativar_finding(self, row):
+        try:
+            idx = row.get_index()
+            base = (self._radar_u.get("finding_bases") or [])[idx]
+        except Exception:
+            base = ""
+        if base:
+            self._radar_open_report(base)
+
+    def _radar_reconstruir_invest(self, resumo):
+        box = self._radar_u["invest_box"]
+        self._clear(box)
+        invs = resumo.get("investigacoes") or []
+        if not invs:
+            box.append(Gtk.Label(label="Nenhuma investigação ainda — use o campo Investigation na aba Scans.", xalign=0))
+            return
+        for inv in invs:
+            cor = self._radar_hex(inv.get("nome", ""))
+            txt = '<span foreground="%s">●</span> <b>%s</b> — %s scan(s) · %s · último %s' % (
+                cor, GLib.markup_escape_text(str(inv.get("nome", "")), -1), inv.get("total", 0),
+                GLib.markup_escape_text(", ".join(inv.get("perfis") or []), -1),
+                GLib.markup_escape_text(str(inv.get("ultimo", "")), -1))
+            lbl = Gtk.Label(xalign=0, wrap=True)
+            lbl.set_markup(txt)
+            btn = Gtk.Button(child=lbl)
+            btn.connect("clicked", lambda _b, n=inv.get("nome", ""): self._radar_filtrar_inv(n))
+            box.append(btn)
+
+    def _radar_filtrar_inv(self, nome):
+        self._radar_state["inv"] = nome
+        self._radar_state["offset"] = 0
+        u = self._radar_u
+        try:
+            modelo = u.get("inv_modelo")
+            dd = u.get("inv_dd")
+            for i in range(modelo.get_n_items()):
+                if (modelo.get_string(i) or "") == nome:
+                    dd.set_selected(i)
+                    break
+        except Exception:
+            pass
+        self._radar_refresh()
+        self._radar_ir_para(u.get("sec_reports"))
+
+    def _radar_reconstruir_reports(self, reports):
+        u = self._radar_u
+        st = self._radar_state
+        lb = u["reports_lb"]
+        self._radar_limpar_lista(lb)
+        itens = reports.get("itens") or []
+        self._radar_report_bases = []
+        for r in itens:
+            cor = self._radar_hex(r.get("perfil", ""))
+            perfil_m = '<span foreground="%s"><b>%s</b></span>' % (
+                cor, GLib.markup_escape_text(str(r.get("perfil", "")), -1))
+            inv_txt = ""
+            if r.get("investigacao"):
+                inv_txt = '<span foreground="%s">●</span> %s' % (
+                    self._radar_hex(r["investigacao"]),
+                    GLib.markup_escape_text(str(r["investigacao"]), -1))
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([
+                (self._radar_relativo(r.get("data", "")), {"tooltip": r.get("data", ""), "width": 78}),
+                (perfil_m, {"markup": True, "width": 150, "ellipsize": True}),
+                (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
+                (inv_txt, {"markup": True, "width": 150, "ellipsize": True}),
+                (str(r.get("host_exec", "")), {"width": 110, "ellipsize": True}),
+                (str(r.get("portas_abertas", 0)), {"width": 44}),
+            ]))
+            lb.append(row)
+            self._radar_report_bases.append(r.get("base", ""))
+        if not itens:
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([("Nenhum relatório para este filtro.", {})]))
+            lb.append(row)
+            self._radar_report_bases.append("")
+        total = int(reports.get("total", 0))
+        off = int(st.get("offset", 0))
+        ini = off + 1 if total else 0
+        fim = off + len(itens)
+        u["reports_info"].set_text(f"{ini}–{fim} de {total}")
+        u["btn_prev"].set_sensitive(off > 0)
+        u["btn_next"].set_sensitive(fim < total)
+
+    def _radar_ativar_report(self, row):
+        try:
+            base = (self._radar_report_bases or [])[row.get_index()]
+        except Exception:
+            base = ""
+        if base:
+            self._radar_open_report(base)
+
+    def _radar_reconstruir_barras(self, destino, itens, chave):
+        self._clear(destino)
+        if not itens:
+            destino.append(Gtk.Label(label="sem dados", xalign=0))
+            return
+        mx = max((int(i.get("total", 0)) for i in itens), default=0) or 1
+        for item in itens:
+            nome = str(item.get(chave, "?"))
+            total = int(item.get("total", 0))
+            self._radar_bar_seq += 1
+            cls = f"radarbar{self._radar_bar_seq}"
+            linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            l1 = Gtk.Label(label=nome, xalign=0)
+            l1.set_size_request(180, -1)
+            l1.set_ellipsize(Pango.EllipsizeMode.END)
+            barra = Gtk.ProgressBar()
+            barra.set_fraction(total / mx)
+            barra.set_show_text(False)
+            barra.set_hexpand(True)
+            barra.add_css_class(cls)
+            prov = Gtk.CssProvider()
+            prov.load_from_data(
+                (".%s trough progress { background-color: %s; }" % (cls, self._radar_hex(nome))).encode())
+            barra.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            l2 = Gtk.Label(label=str(total))
+            linha.append(l1)
+            linha.append(barra)
+            linha.append(l2)
+            destino.append(linha)
+
+    def _radar_reconstruir_hosts(self, resumo):
+        u = self._radar_u
+        lb = u["hosts_lb"]
+        self._radar_limpar_lista(lb)
+        u["host_ips"] = []
+        for h in resumo.get("hosts") or []:
+            ip_txt = str(h.get("ip", ""))
+            cor = self._RADAR_CORES_TIPO.get(h.get("tipo", "host"), "#90A4AE")
+            ip_m = '<span font_family="monospace"><b>%s</b></span>' % GLib.markup_escape_text(ip_txt, -1)
+            if h.get("nome"):
+                ip_m += ' <span color="#7C8A99">(%s)</span>' % GLib.markup_escape_text(str(h["nome"]), -1)
+            if h.get("sem_scan"):
+                ip_m += ' <span color="#90A4AE"><i>sem scan</i></span>'
+            portas = " · ".join(f"{p.get('porta')}/{p.get('proto')} {p.get('servico', '')}"
+                                 for p in (h.get("portas") or []))
+            row = Gtk.ListBoxRow()
+            box = self._radar_linha([
+                (ip_m, {"markup": True, "width": 230}),
+                (self._radar_relativo(h.get("ultimo", "")), {"tooltip": h.get("ultimo", ""), "width": 80}),
+                (str(h.get("scans", 0)), {"width": 44}),
+                (portas, {"hexpand": True, "wrap": True}),
+            ])
+            dot = Gtk.Label(label="●", xalign=0)
+            dot.set_markup('<span foreground="%s">●</span>' % cor)
+            box.prepend(dot)
+            row.set_child(box)
+            lb.append(row)
+            u["host_ips"].append(ip_txt)
+        if not (resumo.get("hosts") or []):
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([("sem hosts registrados", {})]))
+            lb.append(row)
+            u["host_ips"].append("")
+
+    def _radar_ativar_host(self, row):
+        try:
+            ip = (self._radar_u.get("host_ips") or [])[row.get_index()]
+        except Exception:
+            ip = ""
+        if ip:
+            self._radar_open_host(ip)
+
+    def _radar_desenhar_donut(self, _area, cr, w, h, _user=None):
+        if cairo is None:
+            return
+        cont = (getattr(self, "_radar_summary", None) or {}).get("findings_por_sev") or {}
+        total = sum(int(cont.get(s, 0)) for s in self._RADAR_CORES_SEV)
+        cx, cy, raio = w / 2.0, h / 2.0, min(w, h) / 2.0 - 8
+        cr.set_source_rgba(0.12, 0.16, 0.21, 1.0)
+        cr.set_line_width(15)
+        cr.arc(cx, cy, raio, 0, 6.2832)
+        cr.stroke()
+        if not total:
+            return
+        ini = -1.5708
+        for sev, cor in self._RADAR_CORES_SEV.items():
+            n = int(cont.get(sev, 0))
+            if not n:
+                continue
+            hexv = cor.lstrip("#")
+            cr.set_source_rgba(int(hexv[0:2], 16) / 255, int(hexv[2:4], 16) / 255,
+                               int(hexv[4:6], 16) / 255, 1.0)
+            cr.set_line_width(15)
+            fim = ini + 6.2832 * n / total
+            cr.arc(cx, cy, raio, ini, fim)
+            cr.stroke()
+            ini = fim
+        cr.set_source_rgba(0.91, 0.89, 0.96, 1.0)
+        cr.select_font_face("Sans", 0, 1)
+        cr.set_font_size(20)
+        txt = str(total)
+        ext = cr.text_extents(txt)
+        cr.move_to(cx - ext.width / 2, cy + ext.height / 2)
+        cr.show_text(txt)
+
+    def _radar_desenhar_hist(self, _area, cr, w, h, _user=None):
+        if cairo is None:
+            return
+        dados = getattr(self, "_radar_hist_data", []) or []
+        base_y = h - 18
+        cr.set_source_rgba(0.49, 0.54, 0.60, 1.0)
+        cr.set_line_width(1)
+        cr.move_to(0, base_y)
+        cr.line_to(w, base_y)
+        cr.stroke()
+        if not dados:
+            return
+        mx = max((int(d.get("total", 0)) for d in dados), default=0) or 1
+        tipo = (getattr(self, "_radar_state", {}) or {}).get("hist", "barras")
+        if tipo == "area" and len(dados) > 1:
+            pts = []
+            passo = w / float(len(dados) - 1)
+            for i, d in enumerate(dados):
+                x = i * passo
+                y = base_y - (int(d.get("total", 0)) / mx) * (h - 34)
+                pts.append((x, y))
+            cr.move_to(0, base_y)
+            for x, y in pts:
+                cr.line_to(x, y)
+            cr.line_to(w, base_y)
+            cr.close_path()
+            cr.set_source_rgba(0.0, 0.78, 0.33, 0.18)
+            cr.fill()
+            cr.move_to(pts[0][0], pts[0][1])
+            for x, y in pts[1:]:
+                cr.line_to(x, y)
+            cr.set_source_rgba(0.0, 0.78, 0.33, 1.0)
+            cr.set_line_width(2.5)
+            cr.stroke()
+            for x, y in pts:
+                cr.set_source_rgba(0.0, 0.78, 0.33, 1.0)
+                cr.arc(x, y, 3, 0, 6.2832)
+                cr.fill()
+        else:
+            larg = max(2.0, w / float(len(dados)))
+            cr.set_source_rgba(0.0, 0.78, 0.33, 0.9)
+            for i, d in enumerate(dados):
+                bh = (int(d.get("total", 0)) / mx) * (h - 34)
+                cr.rectangle(i * larg + 1, base_y - bh, max(1.0, larg - 2), bh)
+                cr.fill()
+        cr.set_source_rgba(0.49, 0.54, 0.60, 1.0)
+        cr.select_font_face("Sans", 0, 0)
+        cr.set_font_size(10)
+        cr.move_to(2, h - 5)
+        cr.show_text(str(dados[0].get("dia", ""))[5:])
+        rot = str(dados[-1].get("dia", ""))[5:]
+        ext = cr.text_extents(rot)
+        cr.move_to(w - ext.width - 2, h - 5)
+        cr.show_text(rot)
+
+    def _radar_janela(self, titulo, conteudo, largura=680, altura=560):
+        win = Gtk.Window(title=titulo, transient_for=self.janela, modal=True)
+        win.set_default_size(largura, altura)
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        vbox.add_css_class("spook-root")
+        vbox.set_margin_start(12)
+        vbox.set_margin_end(12)
+        vbox.set_margin_top(10)
+        vbox.set_margin_bottom(10)
+        vbox.append(conteudo)
+        btn_fechar = Gtk.Button(label="Fechar")
+        btn_fechar.connect("clicked", lambda _b, j=win: j.destroy())
+        vbox.append(btn_fechar)
+        win.set_child(vbox)
+        wins = getattr(self, "_radar_wins", None)
+        if wins is None:
+            self._radar_wins = wins = []
+        wins.append(win)
+        win.connect("destroy", lambda _w, j=win: wins.remove(j) if j in wins else None)
+        win.present()
+        return win
+
+    def _radar_open_host(self, ip):
+        self._radar_status(f"Carregando host {ip}…")
+
+        def _busca():
+            try:
+                dados = self._radar_get_json("api/host?ip=" + urllib.parse.quote(str(ip)))
+            except Exception as e:
+                dados = {"erro": str(e)}
+            GLib.idle_add(self._radar_mostrar_host, dados, str(ip))
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_mostrar_host(self, d, ip):
+        if d.get("erro"):
+            lbl = Gtk.Label(label=f"Host {ip}: {d.get('erro')}", xalign=0, wrap=True)
+            self._radar_janela(f"RADAR — {ip}", lbl, 480, 180)
+            return False
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        nome = d.get("nome") or ip
+        titulo = Gtk.Label(label=f"{nome} · {ip} ({d.get('tipo', 'host')})", xalign=0)
+        titulo.add_css_class("spook-section-title")
+        box.append(titulo)
+        if d.get("sem_scan"):
+            meta = Gtk.Label(label="Descoberto na LAN, ainda sem scan. "
+                                   "Rode um scan (ex.: LIVE HOST) para popular portas e histórico.", xalign=0, wrap=True)
+        else:
+            meta = Gtk.Label(label=f"Primeiro scan: {d.get('primeiro') or '—'} · Último scan: {d.get('ultimo') or '—'} · "
+                                   f"Scans envolvendo: {d.get('scans', 0)}", xalign=0, wrap=True)
+        meta.add_css_class("spook-note")
+        box.append(meta)
+        rot = Gtk.Label(label="PORTAS ABERTAS", xalign=0)
+        rot.add_css_class("spook-card-title")
+        box.append(rot)
+        portas = d.get("portas") or []
+        if portas:
+            for p in portas:
+                txt = f"{p.get('porta')}/{p.get('proto')}  {p.get('servico', '')}  {p.get('versao', '')}".strip()
+                if p.get("desde"):
+                    txt += f"   (desde {p['desde']})"
+                lbl = Gtk.Label(label=txt, xalign=0, wrap=True)
+                lbl.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(txt, -1))
+                if p.get("base"):
+                    b = Gtk.Button(child=lbl)
+                    b.connect("clicked", lambda _bt, base=p["base"]: self._radar_open_report(base))
+                    box.append(b)
+                else:
+                    box.append(lbl)
+        else:
+            box.append(Gtk.Label(label="Nenhuma porta aberta registrada.", xalign=0))
+        rot2 = Gtk.Label(label="RELATÓRIOS RECENTES", xalign=0)
+        rot2.add_css_class("spook-card-title")
+        box.append(rot2)
+        lb = Gtk.ListBox()
+        lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        bases = []
+        for r in d.get("recentes") or []:
+            row = Gtk.ListBoxRow()
+            row.set_child(self._radar_linha([
+                (self._radar_relativo(r.get("data", "")), {"tooltip": r.get("data", ""), "width": 78}),
+                (str(r.get("perfil", "")), {"width": 160, "ellipsize": True}),
+                (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
+                (str(r.get("portas_abertas", 0)), {"width": 44}),
+            ]))
+            lb.append(row)
+            bases.append(r.get("base", ""))
+
+        def _ativar(_lb, row):
+            try:
+                base = bases[row.get_index()]
+            except Exception:
+                base = ""
+            if base:
+                self._radar_open_report(base)
+
+        lb.connect("row-activated", _ativar)
+        if not bases:
+            rot2.set_text("RELATÓRIOS RECENTES — nenhum ainda para este host")
+            lb.append(Gtk.ListBoxRow())
+        box.append(self._scroll(lb))
+        self._radar_janela(f"RADAR — {ip}", box, 680, 580)
+        return False
+
+    def _radar_open_report(self, base):
+        self._radar_status(f"Carregando relatório {base}…")
+
+        def _busca():
+            try:
+                dados = self._radar_get_json("api/report?base=" + urllib.parse.quote(str(base)))
+            except Exception as e:
+                dados = {"erro": str(e)}
+            GLib.idle_add(self._radar_mostrar_report, dados, str(base))
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_mostrar_report(self, d, base):
+        if d.get("erro"):
+            lbl = Gtk.Label(label=f"Relatório {base}: {d.get('erro')}", xalign=0, wrap=True)
+            self._radar_janela(f"RADAR — relatório", lbl, 520, 180)
+            return False
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        titulo = Gtk.Label(label=f"{d.get('perfil') or 'Relatório'}"
+                                 + (f" — {d.get('alvo')}" if d.get("alvo") else ""), xalign=0)
+        titulo.add_css_class("spook-section-title")
+        box.append(titulo)
+        meta_txt = chr(10).join(x for x in [
+            f"Data: {d.get('data', '')}",
+            f"Host de execução: {d.get('host_exec', '')}",
+            f"Investigação: {d.get('investigacao', '')}" if d.get("investigacao") else "",
+            f"Comando: {d.get('comando', '')}" if d.get("comando") else "",
+            f"Arquivo: {d.get('base', base)}.txt",
+        ] if x)
+        meta = Gtk.Label(label=meta_txt, xalign=0, wrap=True)
+        meta.add_css_class("spook-note")
+        box.append(meta)
+        estrut = d.get("estruturado") or {}
+        achados = estrut.get("findings") or []
+        if achados:
+            linhas = []
+            for f in achados[:60]:
+                if f.get("type") == "port":
+                    linhas.append(f"{f.get('host', '')}:{f.get('porta')}/{f.get('proto')} "
+                                  f"{f.get('servico', '')} {f.get('versao', '')}".strip())
+                elif f.get("type") == "host_up":
+                    linhas.append(f"host up: {f.get('host', '')}")
+                elif f.get("linha"):
+                    linhas.append(str(f["linha"]))
+            if linhas:
+                rot = Gtk.Label(label=f"FINDINGS ESTRUTURADOS ({len(achados)})", xalign=0)
+                rot.add_css_class("spook-card-title")
+                box.append(rot)
+                ls = Gtk.Label(label=chr(10).join(linhas), xalign=0, wrap=True)
+                ls.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(chr(10).join(linhas), -1))
+                box.append(ls)
+        tv = Gtk.TextView()
+        tv.set_editable(False)
+        try:
+            tv.set_monospace(True)
+        except Exception:
+            pass
+        tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        tv.get_buffer().set_text(d.get("texto") or "(vazio)")
+        box.append(self._scroll(tv))
+        self._radar_janela(f"RADAR — {base}", box, 780, 640)
+        return False
+
+    def _radar_open_help(self):
+        txt = chr(10).join([
+            "RADAR — como ler o painel",
+            "",
+            "Cards: resumo geral (relatórios, dispositivos, portas, findings, investigações).",
+            "Mapa de rede: clique num dispositivo para o detalhe (portas e relatórios dele).",
+            "Tracejado e selo “sem scan” = descoberto na LAN, ainda sem nenhum relatório.",
+            "Findings: clique num alerta com evidência para abrir o relatório de origem.",
+            "Investigações: clique para filtrar os relatórios por aquele nome.",
+            "Relatórios: clique (ou Enter) para ler o relatório completo em janela própria.",
+            "Seções secundárias (mapa, investigações, perfis, histórico, serviços, hub)",
+            "são retráteis — clique no título para recolher e liberar espaço na tela.",
+            "",
+            "Legenda de cores",
+            "Severidade: Crítico vermelho · Alto laranja · Médio amarelo · Baixo ciano · Info cinza.",
+            "Mapa: gateway amarelo · servidor ciano · notebook roxo · celular verde ·",
+            "impressora rosa · host genérico cinza. A cor de perfil/investigação/serviço é",
+            "uma identidade fixa derivada do nome (só para reconhecer em vários lugares).",
+            "",
+            "Atalhos de teclado (nesta aba)",
+            "/  ir para a busca            ?  esta ajuda",
+            "j / k  navegar nos relatórios  Enter ou o  abrir o selecionado",
+            "n / p  páginas                 r  atualizar agora",
+            "a  auto-refresh (60s)          t  gráfico barras/área",
+            "1–6  seções (ver rodapé)       0  topo · Esc  fechar a janela do overlay",
+            "",
+            "Atalhos não disparam enquanto você digita nos filtros.",
+            "A URL no navegador continua disponível pelo botão “Abrir no navegador”.",
+        ])
+        lbl = Gtk.Label(label=txt, xalign=0, valign=Gtk.Align.START, wrap=True)
+        lbl.set_selectable(True)
+        self._radar_janela("RADAR — ajuda", self._scroll(lbl), 640, 560)
+
+    def _radar_export(self, tipo):
+        def _busca():
+            try:
+                with urllib.request.urlopen(DASHBOARD_URL + f"api/export?tipo={tipo}", timeout=30) as r:
+                    conteudo = r.read().decode("utf-8", "replace")
+                destino = Path.home() / "Downloads" / f"spook-{tipo}.csv"
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_text(conteudo, encoding="utf-8")
+                GLib.idle_add(self._radar_def_status, f"CSV salvo em {destino}")
+            except Exception as e:
+                GLib.idle_add(self._radar_def_status, f"Falha ao exportar CSV: {e}")
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_ir_para(self, widget):
+        if widget is None:
+            return
+        u = self._radar_u
+        try:
+            res = widget.compute_bounds(u["scroll"])
+            rect = res[1] if isinstance(res, tuple) else res
+            adj = u["scroll"].get_vadjustment()
+            adj.set_value(max(0.0, rect.origin.y - 8))
+            return
+        except Exception:
+            pass
+        try:
+            widget.grab_focus()
+        except Exception:
+            pass
+
+    def _radar_tecla(self, _ctrl, keyval, _code, _state):
+        try:
+            u = self._radar_u
+            st = self._radar_state
+            if keyval == Gdk.KEY_slash:
+                u["busca"].grab_focus()
+                return True
+            if keyval == Gdk.KEY_question:
+                self._radar_open_help()
+                return True
+            if keyval in (Gdk.KEY_j, Gdk.KEY_k):
+                lb = u["reports_lb"]
+                sel = lb.get_selected_row()
+                idx = sel.get_index() if sel is not None else -1
+                n = len(self._radar_report_bases)
+                if n:
+                    idx = 0 if idx < 0 else max(0, min(n - 1, idx + (1 if keyval == Gdk.KEY_j else -1)))
+                    row = lb.get_row_at_index(idx)
+                    if row is not None:
+                        lb.select_row(row)
+                        try:
+                            row.grab_focus()
+                        except Exception:
+                            pass
+                return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_o):
+                row = u["reports_lb"].get_selected_row()
+                if row is not None:
+                    self._radar_ativar_report(row)
+                    return True
+                return False
+            if keyval == Gdk.KEY_n:
+                self._radar_pagina(1)
+                return True
+            if keyval == Gdk.KEY_p:
+                self._radar_pagina(-1)
+                return True
+            if keyval == Gdk.KEY_r:
+                self._radar_refresh()
+                return True
+            if keyval == Gdk.KEY_a:
+                self._radar_trocar_auto()
+                return True
+            if keyval == Gdk.KEY_t:
+                self._radar_trocar_hist("area" if st.get("hist") == "barras" else "barras")
+                return True
+            mapa = {Gdk.KEY_1: "sec_findings", Gdk.KEY_2: "sec_reports",
+                    Gdk.KEY_3: "sec_invest", Gdk.KEY_4: "sec_hist",
+                    Gdk.KEY_5: "sec_hosts", Gdk.KEY_6: "sec_hub"}
+            if keyval in mapa:
+                self._radar_ir_para(u.get(mapa[keyval]))
+                return True
+            if keyval == Gdk.KEY_0:
+                try:
+                    u["scroll"].get_vadjustment().set_value(0)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            pass
+        return False
     def _ao_trocar_aba(self, _nb, pagina, _indice):
         # entrar na aba PAD ja' mostra o estado mais novo (o poll de 20 s cobre o resto)
         try:
@@ -1203,26 +2253,11 @@ class SpookOverlay(Gtk.Application):
                 self._scroll_chat_fim(force=True)
         except Exception:
             pass
-        # RADAR: ao voltar, o dashboard embutido rebusca sem perder filtros;
-        # no fallback nativo, recarrega o resumo via API.
+        # RADAR: ao voltar, recarrega o dashboard nativo (filtros preservados)
         try:
             if pagina is getattr(self, "_pagina_radar", None):
-                view_r = getattr(self, "_radar_view", None)
-                if view_r is not None:
-                    if not view_r.get_uri():
-                        view_r.load_uri(DASHBOARD_URL)
-                    else:
-                        def _cb_radar(_v, _res, _u):
-                            try:
-                                _v.evaluate_javascript_finish(_res)
-                            except Exception:
-                                pass
-
-                        view_r.evaluate_javascript(
-                            "try{renderDash();loadReports();}catch(e){}", -1, None,
-                            None, None, _cb_radar, None)
-                elif getattr(self, "_radar_atualizar", None):
-                    self._radar_atualizar()
+                if getattr(self, "_radar_refresh", None):
+                    self._radar_refresh()
         except Exception:
             pass
 
