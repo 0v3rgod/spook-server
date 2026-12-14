@@ -1092,6 +1092,11 @@ button.radar-btn-primary:hover { background: #FF4D9A; }
 .radar-device:hover { border-color: #FF4D9A; }
 textview.radar-text { background: #05070A; color: #E8F1F5; border: 1px solid #2A2736; border-radius: 10px; font-family: "JetBrains Mono", monospace; font-size: 12px; }
 textview.radar-text text { color: #E8F1F5; }
+.radar-head { font-family: "Press Start 2P"; font-size: 15px; color: #FF4D9A; letter-spacing: 1px; }
+.radar-card:hover { border-color: #FF4D9A; }
+.radar-list row:selected { background: rgba(92, 225, 230, 0.14); }
+.radar-list row:hover { background: rgba(255, 77, 154, 0.08); }
+entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(255, 77, 154, 0.15); }
 """)
             Gtk.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -1193,6 +1198,9 @@ textview.radar-text text { color: #E8F1F5; }
             if shutil.which("notify-send"):
                 executar(["notify-send", "-a", "SPOOK RADAR", "-u", "critical",
                           "SPOOK RADAR", texto])
+                _som = Path("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
+                if shutil.which("paplay") and _som.exists():
+                    executar(["paplay", str(_som)])
                 return
         except Exception:
             pass
@@ -1354,8 +1362,8 @@ textview.radar-text text { color: #E8F1F5; }
         cab.set_margin_start(10)
         cab.set_margin_end(10)
         cab.set_margin_top(8)
-        titulo = Gtk.Label(label="RADAR — scan dashboard", xalign=0)
-        titulo.add_css_class("spook-section-title")
+        titulo = Gtk.Label(label="RADAR", xalign=0)
+        titulo.add_css_class("radar-head")
         cab.append(titulo)
         btn_att = self._btn_icone(chr(0xE5D5), "Refresh (r)", horizontal=True)
         btn_att.add_css_class("radar-btn-primary")
@@ -1443,6 +1451,7 @@ textview.radar-text text { color: #E8F1F5; }
             _linha_card.append(_ico_card)
             _linha_card.append(valor)
             card = self._card(rotulo, [_linha_card])
+            card.add_css_class("radar-card")
             card.set_size_request(160, -1)
             cards_box.append(card)
             u["cards"][chave] = valor
@@ -1490,6 +1499,7 @@ textview.radar-text text { color: #E8F1F5; }
         f_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         findings_lb = Gtk.ListBox()
         findings_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        findings_lb.add_css_class("radar-list")
         findings_lb.set_hexpand(True)
         findings_lb.set_size_request(540, -1)
         findings_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_finding(row))
@@ -1519,6 +1529,9 @@ textview.radar-text text { color: #E8F1F5; }
         conteudo.append(r_titulo)
         reports_lb = Gtk.ListBox()
         reports_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        reports_lb.add_css_class("radar-list")
+        reports_lb.set_header_func(self._radar_header_data)
+        u["report_dates"] = []
         reports_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_report(row))
         conteudo.append(reports_lb)
         u["reports_lb"] = reports_lb
@@ -1597,6 +1610,7 @@ textview.radar-text text { color: #E8F1F5; }
         conteudo.append(h_titulo)
         hosts_lb = Gtk.ListBox()
         hosts_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        hosts_lb.add_css_class("radar-list")
         hosts_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_host(row))
         conteudo.append(hosts_lb)
         u["hosts_lb"] = hosts_lb
@@ -1653,7 +1667,7 @@ textview.radar-text text { color: #E8F1F5; }
         u["sec_hub"] = exp_hub
 
         hints = Gtk.Label(
-            label="Keys: / search · ? help · j/k browse reports · Enter open · n/p pages · "
+            label="Keys: / search · ? help · j/k browse reports · Enter open · n/p pages · e export CSV · "
                   "r refresh · a auto · t chart · 1–6 sections · Esc close windows",
             xalign=0, wrap=True)
         hints.add_css_class("spook-note")
@@ -1955,6 +1969,9 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_limpar_lista(lb)
         u["finding_bases"] = []
         lista = todos if st.get("sev") == "TODAS" else [f for f in todos if f.get("sev") == st.get("sev")]
+        _q = (st.get("q") or "").strip().lower()
+        if _q:
+            lista = [f for f in lista if _q in ((f.get("titulo", "") + " " + f.get("alvo", "") + " " + f.get("detalhe", "")).lower())]
         for f in lista:
             cor = self._RADAR_CORES_SEV.get(f.get("sev", ""), "#90A4AE")
             pill = '<span foreground="%s"><b>[%s]</b></span>' % (
@@ -2030,6 +2047,27 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_refresh()
         self._radar_ir_para(u.get("sec_reports"))
 
+    def _radar_header_data(self, row, _before, _user=None):
+        try:
+            datas = (self._radar_u or {}).get("report_dates") or []
+            idx = row.get_index()
+            if idx < 0 or idx >= len(datas):
+                return
+            if idx > 0 and datas[idx] == datas[idx - 1]:
+                row.set_header(None)
+                return
+            hoje = datetime.datetime.now().strftime("%d/%m/%Y")
+            ontem = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime("%d/%m/%Y")
+            rotulo = "Today" if datas[idx] == hoje else ("Yesterday" if datas[idx] == ontem else datas[idx])
+            lbl = Gtk.Label(label=rotulo, xalign=0)
+            lbl.add_css_class("spook-card-title")
+            lbl.set_margin_start(8)
+            lbl.set_margin_top(6)
+            lbl.set_margin_bottom(2)
+            row.set_header(lbl)
+        except Exception:
+            pass
+
     def _radar_reconstruir_pins(self):
         box = (getattr(self, "_radar_u", {}) or {}).get("pinned_box")
         if box is None:
@@ -2054,6 +2092,7 @@ textview.radar-text text { color: #E8F1F5; }
         self._radar_limpar_lista(lb)
         itens = reports.get("itens") or []
         self._radar_report_bases = []
+        u["report_dates"] = []
         _pins = getattr(self, "_radar_pins", {}) or {}
         for r in itens:
             cor = self._radar_hex(r.get("perfil", ""))
@@ -2073,8 +2112,9 @@ textview.radar-text text { color: #E8F1F5; }
                 (str(r.get("host_exec", "")), {"width": 110, "ellipsize": True}),
                 (str(r.get("portas_abertas", 0)), {"width": 44}),
             ]))
-            lb.append(row)
             self._radar_report_bases.append(r.get("base", ""))
+            u["report_dates"].append(str(r.get("data", ""))[:10])
+            lb.append(row)
         if not itens:
             row = Gtk.ListBoxRow()
             row.set_child(self._radar_linha([("No reports for this filter.", {})]))
@@ -2325,6 +2365,33 @@ textview.radar-text text { color: #E8F1F5; }
         btn_cmp.add_css_class("radar-btn")
         btn_cmp.connect("clicked", lambda _b: self._radar_choose_compare(ip))
         linha_scan.append(btn_cmp)
+        btn_copia_resumo = Gtk.Button(label="Copy summary")
+        btn_copia_resumo.add_css_class("radar-btn")
+
+        def _copia_resumo(_b):
+            _linhas = [f"{nome} ({ip}) — {d.get('tipo', 'host')}",
+                       f"Scans: {d.get('scans', 0)} · First: {d.get('primeiro') or '—'} · Last: {d.get('ultimo') or '—'}",
+                       "Open ports:"]
+            _linhas += [f"  {p.get('porta')}/{p.get('proto')} {p.get('servico', '')} {p.get('versao', '')}".strip()
+                        for p in (d.get("portas") or [])]
+            self._radar_copiar(chr(10).join(_linhas), "Host summary copied")
+
+        btn_copia_resumo.connect("clicked", _copia_resumo)
+        linha_scan.append(btn_copia_resumo)
+        btn_filtra_host = Gtk.Button(label="Filter reports")
+        btn_filtra_host.add_css_class("radar-btn")
+
+        def _filtra_host(_b):
+            try:
+                self._radar_u["host_entry"].set_text(str(ip))
+            except Exception:
+                pass
+            self._radar_state["host"] = str(ip)
+            self._radar_state["offset"] = 0
+            self._radar_refresh()
+
+        btn_filtra_host.connect("clicked", _filtra_host)
+        linha_scan.append(btn_filtra_host)
         for _nome, _cmd, _desc in (
                 ("COMMON PORTS", "nmap -sT --top-ports 100 {alvo}", "Top 100 TCP ports"),
                 ("SERVICE SCAN", "nmap -sT -sV --top-ports 100 {alvo}", "Service versions on common ports"),
@@ -2542,6 +2609,7 @@ textview.radar-text text { color: #E8F1F5; }
             "j / k  move in reports list    Enter or o  open selected",
             "n / p  pages                   r  refresh now",
             "a  auto-refresh (60s)          t  history chart bars/area",
+            "e  export findings CSV         1-6 jump to sections (see footer)",
             "1-6  sections (see footer)     0  top · Esc  close detail windows",
             "",
             "Shortcuts do not fire while typing in the filters.",
@@ -2624,6 +2692,9 @@ textview.radar-text text { color: #E8F1F5; }
                 return True
             if keyval == Gdk.KEY_a:
                 self._radar_trocar_auto()
+                return True
+            if keyval == Gdk.KEY_e:
+                self._radar_export("findings")
                 return True
             if keyval == Gdk.KEY_t:
                 self._radar_trocar_hist("area" if st.get("hist") == "barras" else "barras")
