@@ -1208,7 +1208,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 executar(["notify-send", "-a", "SPOOK RADAR", "-u", "critical",
                           "SPOOK RADAR", texto])
                 _som = Path("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
-                if shutil.which("paplay") and _som.exists():
+                if (not getattr(self, "_radar_som_mudo", False)
+                        and shutil.which("paplay") and _som.exists()):
                     executar(["paplay", str(_som)])
                 return
         except Exception:
@@ -1218,6 +1219,25 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         except Exception:
             pass
         self._radar_status(texto)
+
+    def _radar_som_path(self):
+        return Path.home() / ".config" / "spook" / "radar_som.json"
+
+    def _radar_carregar_som(self):
+        try:
+            dados = json.loads(self._radar_som_path().read_text(encoding="utf-8"))
+            return bool(dados.get("mudo", False))
+        except Exception:
+            return False
+
+    def _radar_salvar_som(self):
+        try:
+            arq = self._radar_som_path()
+            arq.parent.mkdir(parents=True, exist_ok=True)
+            arq.write_text(json.dumps({"mudo": bool(getattr(self, "_radar_som_mudo", False))}),
+                           encoding="utf-8")
+        except Exception:
+            pass
 
     def _radar_pins_path(self):
         return Path.home() / ".config" / "spook" / "radar_pins.json"
@@ -1299,19 +1319,51 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_janela("RADAR — compare hosts", self._scroll(lbl), 640, 560)
         return False
 
-    def _radar_cancelar_scan(self):
+    def _radar_render_agendados(self):
         u = self._radar_u or {}
-        tid = u.get("sched_timer")
-        if tid:
-            try:
-                GLib.source_remove(tid)
-            except Exception:
-                pass
-            u["sched_timer"] = None
-            if u.get("sched_status") is not None:
+        box = u.get("sched_list")
+        if box is None:
+            return
+        self._clear(box)
+        for i, item in enumerate(list(u.setdefault("sched_itens", []))):
+            linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            lbl = Gtk.Label(label=item.get("texto", ""), xalign=0)
+            lbl.set_hexpand(True)
+            lbl.add_css_class("spook-note")
+            b = Gtk.Button(label="×")
+            b.add_css_class("radar-btn")
+            b.connect("clicked", lambda _b, i=i: self._radar_cancelar_scan(i))
+            linha.append(lbl)
+            linha.append(b)
+            box.append(linha)
+
+    def _radar_cancelar_scan(self, indice=None):
+        u = self._radar_u or {}
+        itens = u.setdefault("sched_itens", [])
+        if indice is None:
+            alvos = list(itens)
+            itens.clear()
+        else:
+            alvos = [itens[indice]] if 0 <= indice < len(itens) else []
+            for item in alvos:
+                itens.remove(item)
+        for item in alvos:
+            tid = item.get("timer")
+            if tid:
+                try:
+                    GLib.source_remove(tid)
+                except Exception:
+                    pass
+        if u.get("sched_status") is not None:
+            if not alvos:
+                u["sched_status"].set_text("No scan scheduled.")
+            elif indice is None:
+                u["sched_status"].set_text("All schedules cancelled.")
+            elif u["sched_itens"]:
                 u["sched_status"].set_text("Schedule cancelled.")
-        elif u.get("sched_status") is not None:
-            u["sched_status"].set_text("No scan scheduled.")
+            else:
+                u["sched_status"].set_text("No scan scheduled.")
+        self._radar_render_agendados()
 
     def _radar_agendar_scan(self, dd, entry_alvo, entry_min):
         u = self._radar_u
@@ -1323,20 +1375,28 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             u["sched_status"].set_text("Invalid target/minutes.")
             return
         minutos = max(1, min(minutos, 1440))
-        self._radar_cancelar_scan()
         cmd, desc = self._RADAR_SCAN_PRESETS.get(nome, self._RADAR_SCAN_PRESETS["COMMON PORTS"])
         perfil = {"nome": nome, "desc": desc, "cmd": cmd, "alvo": True,
                   "portas": False, "alvo_padrao": alvo, "_autoexec": True}
+        item = {"timer": None, "texto": f"{nome} · {alvo} · in {minutos} min"}
 
         def _dispara():
-            u["sched_timer"] = None
+            item["timer"] = None
+            try:
+                u["sched_itens"].remove(item)
+            except Exception:
+                pass
             u["sched_status"].set_text(f"Scheduled scan starting: {nome} {alvo}")
             self._radar_status(f"Scheduled scan starting: {nome} {alvo}")
+            self._radar_render_agendados()
             self._radar_scan_host(perfil)
             return False
 
-        u["sched_timer"] = GLib.timeout_add(minutos * 60 * 1000, _dispara)
-        u["sched_status"].set_text(f"Scheduled: {nome} on {alvo} in {minutos} min.")
+        item["timer"] = GLib.timeout_add(minutos * 60 * 1000, _dispara)
+        u.setdefault("sched_itens", []).append(item)
+        self._radar_render_agendados()
+        u["sched_status"].set_text(
+            f"Scheduled: {nome} on {alvo} in {minutos} min ({len(u['sched_itens'])} total).")
 
     def _pagina_radar(self):
         """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
@@ -1360,6 +1420,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_count = 60
         self._radar_wins = []
         self._radar_pins = self._radar_carregar_pins()
+        self._radar_som_mudo = self._radar_carregar_som()
         self._radar_criticos = None
         u = self._radar_u
 
@@ -1388,8 +1449,20 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         btn_help = self._btn_icone(chr(0xE887), "Help (?)", horizontal=True)
         btn_help.add_css_class("radar-btn")
         btn_help.connect("clicked", lambda _b: self._radar_open_help())
+        btn_som = Gtk.ToggleButton(label="Sound: off" if self._radar_som_mudo else "Sound: on")
+        btn_som.add_css_class("radar-btn")
+        btn_som.set_active(not self._radar_som_mudo)
+
+        def _toggle_som(b):
+            self._radar_som_mudo = not b.get_active()
+            b.set_label("Sound: off" if self._radar_som_mudo else "Sound: on")
+            self._radar_salvar_som()
+            self._radar_status("Alert sound muted." if self._radar_som_mudo else "Alert sound enabled.")
+
+        btn_som.connect("toggled", _toggle_som)
         cab.append(btn_att)
         cab.append(btn_auto)
+        cab.append(btn_som)
         cab.append(btn_help)
         u["btn_auto"] = btn_auto
         try:
@@ -1656,7 +1729,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         btn_sched.add_css_class("radar-btn-primary")
         btn_sched.connect("clicked", lambda _b: self._radar_agendar_scan(sched_dd, sched_alvo, sched_min))
         sched_box.append(btn_sched)
-        btn_unsched = Gtk.Button(label="Cancel schedule")
+        btn_unsched = Gtk.Button(label="Cancel all")
         btn_unsched.add_css_class("radar-btn")
         btn_unsched.connect("clicked", lambda _b: self._radar_cancelar_scan())
         sched_box.append(btn_unsched)
@@ -1664,8 +1737,11 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         sched_status = Gtk.Label(label="", xalign=0)
         sched_status.add_css_class("spook-note")
         hub_box.append(sched_status)
+        sched_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        hub_box.append(sched_list)
         u["sched_status"] = sched_status
-        u["sched_timer"] = None
+        u["sched_list"] = sched_list
+        u["sched_itens"] = []
         hub_box.append(hub_lbl)
         exp_hub = Gtk.Expander(label="Hub status / export CSV")
         exp_hub.set_expanded(False)
