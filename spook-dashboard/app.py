@@ -6,6 +6,7 @@ do PAD (data/pad) e apresenta: resumo, mapa de rede, findings, histórico
 e status do hub. Não escreve nada nos dados do SPOOK.
 Bind padrão: IP da tailnet do Umbrel (sem exposição pública).
 """
+import copy
 import glob
 import json
 import os
@@ -107,7 +108,67 @@ def carregar_relatorios():
     return relatorios
 
 
-def agregar(relatorios):
+_CACHE = {"sig": None, "relatorios": None, "agg": None}
+
+
+def _assinatura():
+    itens = []
+    try:
+        for arq in sorted(REL_DIR.glob("*.txt")):
+            st = arq.stat()
+            itens.append((arq.name, st.st_mtime_ns, st.st_size))
+    except Exception:
+        pass
+    return tuple(itens)
+
+
+_NOMES_PADRAO = {
+    "192.0.2.1": "gateway",
+    "192.0.2.20": "poco-x7",
+    "192.0.2.21": "umbrel",
+    "192.0.2.23": "arch",
+}
+
+
+def _nomes_tailscale():
+    mapa = dict(_NOMES_PADRAO)
+    try:
+        import subprocess
+        out = subprocess.run(["tailscale", "status", "--json"],
+                             capture_output=True, text=True, timeout=3).stdout
+        d = json.loads(out)
+        for node in [d.get("Self") or {}] + list((d.get("Peer") or {}).values()):
+            ips = list(node.get("TailscaleIPs") or [])
+            cur = (node.get("CurAddr") or "").rsplit(":", 1)[0]
+            if cur:
+                ips.append(cur)
+            for ip in ips:
+                if node.get("HostName"):
+                    mapa[ip] = node["HostName"]
+    except Exception:
+        pass
+    try:
+        arq = Path(__file__).resolve().parent / "hostnames.json"
+        if arq.is_file():
+            mapa.update(json.load(open(arq)))
+    except Exception:
+        pass
+    return mapa
+
+
+def dados_cached():
+    """Relatorios+agregado com cache por assinatura da pasta (rebuild sozinho
+    quando chega/sai arquivo)."""
+    sig = _assinatura()
+    if _CACHE["sig"] == sig and _CACHE["agg"] is not None:
+        return _CACHE["relatorios"], _CACHE["agg"]
+    rel = carregar_relatorios()
+    agg = agregar(rel, _nomes_tailscale())
+    _CACHE.update(sig=sig, relatorios=rel, agg=agg)
+    return rel, agg
+
+
+def agregar(relatorios, nomes=None):
     hosts = {}
     for rel in sorted(relatorios, key=lambda r: r["data"]):
         ips = set(rel["hosts_up"])
@@ -116,7 +177,8 @@ def agregar(relatorios):
                 ips.add(p["host"])
         alvos = ips
         for ip in alvos:
-            h = hosts.setdefault(ip, {"ip": ip, "portas": {}, "ultimo": None})
+            h = hosts.setdefault(ip, {"ip": ip, "nome": (nomes or {}).get(ip, ""),
+                                      "portas": {}, "ultimo": None})
             h["ultimo"] = rel["data"]
             for p in rel["portas"]:
                 if p.get("host") and p["host"] != ip:
@@ -181,7 +243,8 @@ def agregar(relatorios):
     por_dia = Counter(r["data"].strftime("%Y-%m-%d") for r in relatorios)
     dias = sorted(por_dia)[-14:]
     return {
-        "hosts": [{"ip": ip, "ultimo": h["ultimo"].strftime("%d/%m %H:%M") if h["ultimo"] else "",
+        "hosts": [{"ip": ip, "nome": h.get("nome", ""),
+                   "ultimo": h["ultimo"].strftime("%d/%m %H:%M") if h["ultimo"] else "",
                    "portas": [h["portas"][k] for k in sorted(h["portas"],
                                                              key=lambda k: int(k.split("/")[0]))]}
                   for ip, h in sorted(hosts.items())],
@@ -255,11 +318,14 @@ def _mapa_svg(hosts):
     for i, h in enumerate(outros):
         x = 70 + (W - 140) * (0.5 if len(outros) == 1 else i / (len(outros) - 1))
         y = 250
+        nome = h.get("nome") or ""
+        rotulo = nome if nome else h["ip"]
         svcs = " ".join(f"{p['porta']}/{p['servico']}" for p in h["portas"][:3])
+        sub = (h["ip"] + " " + svcs).strip() if nome else svcs
         partes.append(f'<line x1="{cx}" y1="156" x2="{x:.0f}" y2="{y-18}" stroke="#12664A" stroke-width="2"/>')
         partes.append(f'<circle cx="{x:.0f}" cy="{y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>')
-        partes.append(f'<text x="{x:.0f}" y="{y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">{_html.escape(h["ip"])}</text>')
-        partes.append(f'<text x="{x:.0f}" y="{y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">{_html.escape(svcs)}</text>')
+        partes.append(f'<text x="{x:.0f}" y="{y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">{_html.escape(rotulo)}</text>')
+        partes.append(f'<text x="{x:.0f}" y="{y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">{_html.escape(sub)}</text>')
     partes.append("</svg>")
     return "".join(partes)
 
@@ -286,7 +352,7 @@ def _render_inicial(agg, st):
         f'<div class="dia">{_html.escape(h["dia"][5:])}</div></div>'
         for h in agg["historico"]) or "sem dados"
     hosts_html = ("<table><tr><th>IP</th><th>Último scan</th><th>Portas abertas</th></tr>" +
-                  "".join(f'<tr><td>{_html.escape(h["ip"])}</td><td>{_html.escape(h["ultimo"])}</td><td>'
+                  "".join(f'<tr><td>{_html.escape(h["ip"])}{" (" + _html.escape(h["nome"]) + ")" if h.get("nome") else ""}</td><td>{_html.escape(h["ultimo"])}</td><td>'
                           + _html.escape(" · ".join(f'{p["porta"]}/{p["proto"]} {p["servico"]}' for p in h["portas"]))
                           + "</td></tr>" for h in agg["hosts"]) + "</table>")
     def linha(k, v, ok):
@@ -333,7 +399,7 @@ PAGINA = """<!doctype html>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(p){ const r = await fetch(p); return r.json(); }
-(async () => {
+async function renderDash() {
   const [resumo, st] = await Promise.all([api('/api/summary'), api('/api/status')]);
   document.getElementById('agora').textContent = st.agora;
   const t = resumo.totais;
@@ -356,9 +422,10 @@ async function api(p){ const r = await fetch(p); return r.json(); }
     const y = 250;
     svg += `<line x1="${cx}" y1="156" x2="${x}" y2="${y-18}" stroke="#12664A" stroke-width="2"/>`;
     svg += `<circle cx="${x}" cy="${y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>`;
-    svg += `<text x="${x}" y="${y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">${esc(h.ip)}</text>`;
+    svg += `<text x="${x}" y="${y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">${esc(h.nome || h.ip)}</text>`;
     const svcs = h.portas.slice(0,3).map(p => p.porta+'/'+p.servico).join(' ');
-    svg += `<text x="${x}" y="${y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">${esc(svcs)}</text>`;
+    const sub = h.nome ? h.ip + ' ' + svcs : svcs;
+    svg += `<text x="${x}" y="${y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">${esc(sub)}</text>`;
   });
   svg += '</svg>';
   document.getElementById('mapa').innerHTML = svg;
@@ -370,7 +437,7 @@ async function api(p){ const r = await fetch(p); return r.json(); }
   document.getElementById('hist').innerHTML = resumo.historico.map(h =>
     `<div><div class="bar" style="height:${Math.round(100*h.total/max)}px" title="${esc(h.dia)}: ${h.total}"></div><div class="dia">${esc(h.dia.slice(5))}</div></div>`).join('') || 'sem dados';
   document.getElementById('hosts').innerHTML = '<table><tr><th>IP</th><th>Último scan</th><th>Portas abertas</th></tr>' +
-    hosts.map(h => `<tr><td>${esc(h.ip)}</td><td>${esc(h.ultimo)}</td><td>${h.portas.map(p => p.porta + '/' + p.proto + ' ' + esc(p.servico)).join(' · ')}</td></tr>`).join('') + '</table>';
+    hosts.map(h => `<tr><td>${esc(h.ip)}${h.nome ? ' (' + esc(h.nome) + ')' : ''}</td><td>${esc(h.ultimo)}</td><td>${h.portas.map(p => p.porta + '/' + p.proto + ' ' + esc(p.servico)).join(' · ')}</td></tr>`).join('') + '</table>';
   const linha = (k,v,ok) => `<div>${esc(k)}: <span class="${ok?'ok':'off'}">${esc(v)}</span></div>`;
   document.getElementById('status').innerHTML =
     linha('Umbrel (este hub)', st.umbrel_relay ? 'online' : 'offline', st.umbrel_relay) +
@@ -378,7 +445,9 @@ async function api(p){ const r = await fetch(p); return r.json(); }
     linha('Arch (notebook)', st.arch ? 'online' : 'offline', st.arch) +
     `<div>Memória: ${st.mem_pct}% · Disco: ${st.disco_pct}% · Load: ${st.load.join(', ')}</div>` +
     `<div>Arquivos de relatório: ${st.relatorios_arquivos} · Notas SCANS no PAD: ${st.notas_scans_pad}</div>`;
-})();
+}
+renderDash();
+setInterval(renderDash, 60000);
 </script></body></html>
 """
 
@@ -396,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
         caminho = self.path.rstrip("/") or "/"
         try:
             if caminho == "/":
-                agg0 = agregar(carregar_relatorios())
+                agg0 = copy.deepcopy(dados_cached()[1])
                 pagina = PAGINA
                 for token, valor in _render_inicial(agg0, status()).items():
                     pagina = pagina.replace(token, valor)
@@ -407,8 +476,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(corpo)
             elif caminho == "/api/summary":
-                rel = carregar_relatorios()
-                agg = agregar(rel)
+                agg = copy.deepcopy(dados_cached()[1])
                 agg["totais"]["ultimo_scan"] = (
                     agg["totais"]["ultimo_scan"].strftime("%d/%m %H:%M")
                     if agg["totais"]["ultimo_scan"] else "")
