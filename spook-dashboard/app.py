@@ -342,6 +342,7 @@ def agregar(relatorios, nomes=None, descobertos=None):
                                  "alvo": rel["alvo"], "detalhe": msg[:160],
                                  "evidencia": rel["base"]})
         break
+    findings.extend(_ids_findings())
     ordem = {"Crítico": 0, "Alto": 1, "Médio": 2, "Baixo": 3, "Info": 4}
     findings.sort(key=lambda f: ordem.get(f["sev"], 9))
     por_dia = Counter(r["data"].strftime("%Y-%m-%d") for r in relatorios)
@@ -496,6 +497,43 @@ def relatorio_detalhe(base):
         "texto": texto,
         "estruturado": estrut,
     }, 200
+
+
+def _ids_findings(limite=100):
+    """Alertas do Suricata (eve.json) viram findings. Caminho: SPOOK_IDS_EVE."""
+    caminho = os.environ.get("SPOOK_IDS_EVE") or str(
+        Path.home() / "spook-relay" / "data" / "suricata" / "eve.json")
+    arq = Path(caminho)
+    if not arq.is_file():
+        return []
+    try:
+        linhas = arq.read_text(encoding="utf-8", errors="ignore").splitlines()[-4000:]
+    except Exception:
+        return []
+    sev_map = {1: "Crítico", 2: "Alto", 3: "Médio", 4: "Baixo"}
+    achados = []
+    for linha in reversed(linhas):
+        try:
+            d = json.loads(linha)
+        except Exception:
+            continue
+        if d.get("event_type") != "alert":
+            continue
+        a = d.get("alert") or {}
+        try:
+            sev = sev_map.get(int(a.get("severity") or 3), "Info")
+        except Exception:
+            sev = "Info"
+        achados.append({
+            "sev": sev,
+            "titulo": "IDS: " + str(a.get("signature") or "alert"),
+            "alvo": "%s → %s:%s" % (d.get("src_ip", ""), d.get("dest_ip", ""), d.get("dest_port", "")),
+            "detalhe": "%s · %s" % (a.get("category", ""), str(d.get("timestamp", ""))[:19]),
+            "evidencia": "",
+        })
+        if len(achados) >= limite:
+            break
+    return achados
 
 
 _FULLISH = {"FULL PORTS", "COMPLETE SCAN", "AGGRESSIVE SCAN", "COMMON PORTS",

@@ -106,8 +106,14 @@ def _executar(item):
     arq.write_text(_cabecalho(nome, alvo, cmd, sid) + corpo + "\n\n  [rc=%s]\n" % rc,
                    encoding="utf-8")
     enviado = _enviar(arq, "scheduled scan %s on %s" % (nome, alvo))
-    _notificar("Agendado concluido: %s %s%s" % (nome, alvo,
-                                                "" if enviado else " (relatorio so local)"))
+    if item.get("recorrencia") in ("daily", "weekly"):
+        novo = radar_agenda.readicionar(dict(item, dispara_em=radar_agenda.proximo_disparo(item)))
+        _notificar("Agendado concluido: %s %s%s (next %s)" % (
+            nome, alvo, "" if enviado else " (relatorio so local)",
+            datetime.fromtimestamp(novo["dispara_em"]).strftime("%d/%m %H:%M")))
+    else:
+        _notificar("Agendado concluido: %s %s%s" % (nome, alvo,
+                                                    "" if enviado else " (relatorio so local)"))
 
 
 def main():

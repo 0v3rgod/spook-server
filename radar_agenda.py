@@ -65,14 +65,37 @@ def gravar_agendados(dados, caminho=None):
     os.replace(tmp, arq)
 
 
-def adicionar(nome, alvo, minutos):
+def adicionar(nome, alvo, minutos, recorrencia="once", dispara_em=None):
+    if dispara_em is None:
+        dispara_em = time.time() + max(1, min(int(minutos), 1440)) * 60
     item = {"id": uuid.uuid4().hex[:12], "nome": nome, "alvo": alvo,
-            "dispara_em": time.time() + max(1, min(int(minutos), 1440)) * 60}
+            "recorrencia": recorrencia, "dispara_em": dispara_em}
     with Trava():
         dados = ler_agendados()
         dados.setdefault("itens", []).append(item)
         gravar_agendados(dados)
     return item
+
+
+def proximo_disparo(item, agora=None):
+    """Proximo horario de um agendamento diario/semanal (pula atrasados)."""
+    agora = time.time() if agora is None else agora
+    passo = 7 * 86400 if item.get("recorrencia") == "weekly" else 86400
+    quando = float(item.get("dispara_em") or agora) + passo
+    while quando <= agora:
+        quando += passo
+    return quando
+
+
+def readicionar(item):
+    """Reinsere um agendamento recorrente com id novo (apos executar)."""
+    novo = {k: item[k] for k in ("nome", "alvo", "dispara_em", "recorrencia") if k in item}
+    novo["id"] = uuid.uuid4().hex[:12]
+    with Trava():
+        dados = ler_agendados()
+        dados.setdefault("itens", []).append(novo)
+        gravar_agendados(dados)
+    return novo
 
 
 def cancelar(item_id=None):

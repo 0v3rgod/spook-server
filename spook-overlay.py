@@ -1559,8 +1559,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         agora = time.time()
         for item in itens:
             restante = max(1, int(round((float(item.get("dispara_em") or 0) - agora) / 60)))
+            rec = item.get("recorrencia") or "once"
             linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            lbl = Gtk.Label(label=f"{item.get('nome', '?')} · {item.get('alvo', '?')} · in {restante} min",
+            lbl = Gtk.Label(label=f"{item.get('nome', '?')} · {item.get('alvo', '?')} · in {restante} min"
+                                  + (f" · {rec}" if rec != "once" else ""),
                             xalign=0)
             lbl.set_hexpand(True)
             lbl.add_css_class("spook-note")
@@ -1586,12 +1588,13 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
     def _radar_restaurar_agendados(self):
         self._radar_render_agendados()
 
-    def _radar_agendar_scan(self, dd, entry_alvo, entry_min):
+    def _radar_agendar_scan(self, dd, entry_alvo, entry_min, rep=None):
         u = self._radar_u
         try:
             nome = dd.get_model().get_string(dd.get_selected()) or "COMMON PORTS"
             alvo = entry_alvo.get_text().strip() or _host_ip("gateway")
             minutos = int(entry_min.get_text().strip() or "5")
+            recorrencia = ("once", "daily", "weekly")[rep.get_selected()] if rep is not None else "once"
         except Exception:
             u["sched_status"].set_text("Invalid target/minutes.")
             return
@@ -1599,11 +1602,12 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         if not radar_agenda.alvo_permitido(alvo):
             u["sched_status"].set_text(f"Target out of scope: {alvo} (hosts.json allowlist).")
             return
-        radar_agenda.adicionar(nome, alvo, minutos)
+        radar_agenda.adicionar(nome, alvo, minutos, recorrencia)
         self._radar_render_agendados()
         u["sched_status"].set_text(
-            f"Scheduled: {nome} on {alvo} in {minutos} min "
-            f"({len(u['sched_itens'])} total) - runs even if the overlay closes.")
+            f"Scheduled: {nome} on {alvo} in {minutos} min"
+            + (f" ({recorrencia})" if recorrencia != "once" else "")
+            + f" ({len(u['sched_itens'])} total) - runs even if the overlay closes.")
 
     def _pagina_radar(self):
         """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
@@ -1631,6 +1635,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_portas_vistos = self._radar_carregar_portas()
         self._radar_tags = self._radar_carregar_tags()
         self._radar_triagem = self._radar_carregar_triagem()
+        self._radar_falhas = 0
+        self._radar_offline_desde = None
         self._radar_criticos = None
         u = self._radar_u
 
@@ -1941,9 +1947,12 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         sched_min.set_placeholder_text("min")
         sched_min.set_size_request(56, -1)
         sched_box.append(sched_min)
+        rep_dd = Gtk.DropDown(model=Gtk.StringList.new(["Once", "Daily", "Weekly"]))
+        rep_dd.set_size_request(96, -1)
+        sched_box.append(rep_dd)
         btn_sched = Gtk.Button(label="Schedule")
         btn_sched.add_css_class("radar-btn-primary")
-        btn_sched.connect("clicked", lambda _b: self._radar_agendar_scan(sched_dd, sched_alvo, sched_min))
+        btn_sched.connect("clicked", lambda _b: self._radar_agendar_scan(sched_dd, sched_alvo, sched_min, rep_dd))
         sched_box.append(btn_sched)
         btn_unsched = Gtk.Button(label="Cancel all")
         btn_unsched.add_css_class("radar-btn")
@@ -2084,7 +2093,17 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 reports = self._radar_get_json("api/reports?" + qs)
                 GLib.idle_add(self._radar_aplicar, resumo, status_hub, reports)
             except Exception as e:
-                GLib.idle_add(self._radar_def_status, f"Failed to fetch dashboard: {e}")
+                def _falhou(msg=e):
+                    self._radar_falhas = getattr(self, "_radar_falhas", 0) + 1
+                    if not getattr(self, "_radar_offline_desde", None):
+                        self._radar_offline_desde = datetime.datetime.now()
+                    espera = min(300, 30 * (2 ** min(self._radar_falhas - 1, 4)))
+                    self._radar_count = espera
+                    self._radar_def_status(
+                        f"API offline since {self._radar_offline_desde:%H:%M} - retry in {espera}s "
+                        f"(attempt {self._radar_falhas}): {msg}")
+                    return False
+                GLib.idle_add(_falhou)
             finally:
                 self._radar_ocupado = False
 
@@ -2159,6 +2178,9 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         u = self._radar_u
         st = self._radar_state
         self._radar_summary = resumo
+        self._radar_falhas = 0
+        self._radar_offline_desde = None
+        self._radar_count = 60
         _sev_en = {"Crítico": "Critical", "Alto": "High"}
         _sig = {(f.get("sev", ""), f.get("titulo", ""), f.get("alvo", ""))
                 for f in (resumo.get("findings") or []) if f.get("sev") in _sev_en}
