@@ -1114,6 +1114,13 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         box.append(lbl)
         return box
 
+    def _radar_cor_hex(self, nome):
+        h = 0
+        for ch in str(nome or ""):
+            h = (h * 31 + ord(ch)) % 360
+        r, g, b = colorsys.hls_to_rgb(h / 360.0, 0.65, 0.65)
+        return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
     def _radar_hex(self, nome):
         h = 0
         for ch in str(nome or ""):
@@ -1551,7 +1558,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         u["reports_info"] = info
 
         exp_pins = Gtk.Expander(label="Pinned reports")
-        exp_pins.set_expanded(True)
+        exp_pins.set_expanded(False)
         exp_pins.set_label_widget(self._radar_titulo("Pinned reports", 0xE2C8))
         pinned_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_pins.set_child(pinned_box)
@@ -1749,7 +1756,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         dd = u.get(chave + "_dd")
         valor = ""
         try:
-            valor = modelo.get_string(dd.get_selected()) or ""
+            valor = "" if dd.get_selected() == 0 else (modelo.get_string(dd.get_selected()) or "")
         except Exception:
             valor = ""
         self._radar_state[chave] = valor
@@ -1788,17 +1795,17 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
 
         threading.Thread(target=_busca, daemon=True).start()
 
-    def _radar_popular(self, chave, valores):
+    def _radar_popular(self, chave, valores, rotulo="All"):
         u = self._radar_u
         atual = self._radar_state.get(chave, "")
         u["populando"] = True
         try:
-            modelo = Gtk.StringList.new([""] + [str(v) for v in valores])
+            modelo = Gtk.StringList.new([rotulo] + [str(v) for v in valores])
             u[chave + "_modelo"] = modelo
             dd = u[chave + "_dd"]
             dd.set_model(modelo)
             idx = 0
-            for i in range(modelo.get_n_items()):
+            for i in range(1, modelo.get_n_items()):
                 if (modelo.get_string(i) or "") == atual:
                     idx = i
                     break
@@ -1883,8 +1890,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             if rede.get("total") else
             "LAN discovery snapshot not loaded — run atualizar_rede.py on the Arch.")
         meta = (reports or {}).get("meta") or {}
-        self._radar_popular("perfil", meta.get("perfis") or [])
-        self._radar_popular("inv", meta.get("investigacoes") or [])
+        self._radar_popular("perfil", meta.get("perfis") or [], "All profiles")
+        self._radar_popular("inv", meta.get("investigacoes") or [], "All investigations")
         self._radar_reconstruir_mapa(resumo)
         self._radar_reconstruir_findings(resumo)
         self._radar_reconstruir_invest(resumo)
@@ -2060,7 +2067,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             ontem = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime("%d/%m/%Y")
             rotulo = "Today" if datas[idx] == hoje else ("Yesterday" if datas[idx] == ontem else datas[idx])
             lbl = Gtk.Label(label=rotulo, xalign=0)
-            lbl.add_css_class("spook-card-title")
+            lbl.add_css_class("radar-title")
             lbl.set_margin_start(8)
             lbl.set_margin_top(6)
             lbl.set_margin_bottom(2)
@@ -2107,8 +2114,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             row.set_child(self._radar_linha([
                 ((("★ " if r.get("base") in _pins else "") + self._radar_relativo(r.get("data", ""))), {"tooltip": r.get("data", ""), "width": 78}),
                 (perfil_m, {"markup": True, "width": 150, "ellipsize": True}),
-                (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
-                (inv_txt, {"markup": True, "width": 150, "ellipsize": True}),
+                (str(r.get("alvo", "")), {"width": 230, "ellipsize": True}),
+                (inv_txt, {"markup": True, "width": 170, "ellipsize": True}),
                 (str(r.get("host_exec", "")), {"width": 110, "ellipsize": True}),
                 (str(r.get("portas_abertas", 0)), {"width": 44}),
             ]))
@@ -2136,6 +2143,29 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         if base:
             self._radar_open_report(base)
 
+    def _radar_desenhar_barra(self, _area, cr, w, h, dados=None):
+        if cairo is None:
+            return
+        frac, hexcor = dados or (0.0, "#5CE1E6")
+        cr.set_source_rgba(0.165, 0.153, 0.212, 1.0)
+        try:
+            cr.round_rectangle(0, 2, w, h - 4, 4)
+        except Exception:
+            cr.rectangle(0, 2, w, h - 4)
+        cr.fill()
+        if frac > 0:
+            hx = str(hexcor).lstrip("#")
+            try:
+                cr.set_source_rgba(int(hx[0:2], 16) / 255, int(hx[2:4], 16) / 255,
+                                   int(hx[4:6], 16) / 255, 1.0)
+            except Exception:
+                cr.set_source_rgba(0.36, 0.88, 0.90, 1.0)
+            try:
+                cr.round_rectangle(0, 2, max(h - 4, w * frac), h - 4, 4)
+            except Exception:
+                cr.rectangle(0, 2, w * frac, h - 4)
+            cr.fill()
+
     def _radar_reconstruir_barras(self, destino, itens, chave):
         self._clear(destino)
         if not itens:
@@ -2151,15 +2181,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             l1 = Gtk.Label(label=nome, xalign=0)
             l1.set_size_request(180, -1)
             l1.set_ellipsize(Pango.EllipsizeMode.END)
-            barra = Gtk.ProgressBar()
-            barra.set_fraction(total / mx)
-            barra.set_show_text(False)
+            barra = Gtk.DrawingArea()
+            barra.set_content_height(10)
             barra.set_hexpand(True)
-            barra.add_css_class(cls)
-            prov = Gtk.CssProvider()
-            prov.load_from_data(
-                (".%s trough progress { background-color: %s; }" % (cls, self._radar_hex(nome))).encode())
-            barra.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            barra.set_draw_func(self._radar_desenhar_barra, (total / mx, self._radar_cor_hex(nome)))
             l2 = Gtk.Label(label=str(total))
             linha.append(l1)
             linha.append(barra)
@@ -2458,7 +2483,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             row.set_child(self._radar_linha([
                 ((("★ " if r.get("base") in _pins else "") + self._radar_relativo(r.get("data", ""))), {"tooltip": r.get("data", ""), "width": 78}),
                 (str(r.get("perfil", "")), {"width": 160, "ellipsize": True}),
-                (str(r.get("alvo", "")), {"hexpand": True, "ellipsize": True}),
+                (str(r.get("alvo", "")), {"width": 230, "ellipsize": True}),
                 (str(r.get("portas_abertas", 0)), {"width": 44}),
             ]))
             lb.append(row)
@@ -2574,6 +2599,11 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 pins[base] = {"perfil": d.get("perfil", ""), "alvo": d.get("alvo", ""), "data": d.get("data", "")}
                 btn_pin.set_label("★ Unpin")
                 self._radar_status("Report pinned.")
+                try:
+                    if self._radar_u.get("sec_pinned") is not None:
+                        self._radar_u["sec_pinned"].set_expanded(True)
+                except Exception:
+                    pass
             self._radar_salvar_pins()
             self._radar_refresh()
 
@@ -2638,7 +2668,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             return
         u = self._radar_u
         try:
-            res = widget.compute_bounds(u["scroll"])
+            res = widget.compute_bounds(u["scroll"].get_child())
             rect = res[1] if isinstance(res, tuple) else res
             adj = u["scroll"].get_vadjustment()
             adj.set_value(max(0.0, rect.origin.y - 8))
