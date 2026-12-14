@@ -22,15 +22,19 @@ PERFIS = [
     ("VULN SCAN", "NETWORK", "Scripts de vulnerabilidade do nmap contra o alvo.", "Nmap vulnerability scripts against the target.", "nmap --script vuln", "", '"nmap --script vuln {alvo}"', True),
     ("VULN TARGETED", "NETWORK", "Scripts vuln em 80,443,445,3389 (portas substituíveis).", "Vuln scripts on 80,443,445,3389 (override ports).", "nmap -sV --script vuln -p80,443,445,3389", ', precisaPortas = true', '"nmap -sV --script vuln -p {portas} {alvo}"', True),
     ("BANNER GRAB", "NETWORK", "Captura o banner do serviço com netcat.", "Grabs the service banner with netcat.", 'for p in {portas}; do echo "=== porta $p ==="; timeout 6 nc -nv {alvo} $p </dev/null; done', ', precisaPortas = true', '\'for p in {portas}; do echo "=== porta $p ==="; timeout 6 \' + _NC + \' -nv {alvo} "$p" < /dev/null; done\'', True),
+    ("AGGRESSIVE SCAN", "NETWORK", "Varredura agressiva: versões, scripts padrão e rotas (top 100).", "Aggressive scan: versions, default scripts and routes (top 100).", "nmap -A --top-ports 100", "", '"nmap -A --top-ports 100 {alvo}"', True),
+    ("SERVICE SCAN", "NETWORK", "Versões de serviço em todas as portas comuns abertas.", "Service versions on all common open ports.", "nmap -sT -sV --top-ports 100", "", '"nmap -sT -sV --top-ports 100 {alvo}"', True),
     ("HTTP HEADERS", "WEB", "Status e headers de uma URL autorizada.", "Status code and headers of an authorized URL.", "curl -I -L --max-redirs 3 --connect-timeout 10 --max-time 20", ', rotuloAlvo = "URL", exemploAlvo = "e.g.: http://192.0.2.1"', '"curl -I -L --max-redirs 3 --connect-timeout 10 --max-time 20 {alvo}"', True),
     ("HTTP RESPONSE", "WEB", "Primeiros 200 KB da página para inspeção local.", "First 200 KB of the page for local inspection.", "curl -L --max-redirs 3 --connect-timeout 10 --max-time 20 --range 0-204799", ', rotuloAlvo = "URL", exemploAlvo = "e.g.: http://192.0.2.1/page"', '"curl -L --max-redirs 3 --connect-timeout 10 --max-time 20 --range 0-204799 {alvo}"', True),
     ("GOBUSTER DIRS", "WEB", "Força diretórios web comuns.", "Brute-forces common web directories.", "gobuster dir -u {alvo} -w $HOME/wordlists/common.txt --no-error -b 403,404 -t 20 --timeout 5s", ', rotuloAlvo = "URL", exemploAlvo = "e.g.: http://192.0.2.1", ferramenta = "gobuster"', 'f"gobuster dir -u {{alvo}} -w {_WORDLIST_COMMON} --no-error -b 403,404"', True),
     ("NIKTO", "WEB", "Scan de vulnerabilidades de servidor web.", "Web server vulnerability scan.", "nikto -host", ', rotuloAlvo = "URL", exemploAlvo = "e.g.: http://192.0.2.1", ferramenta = "nikto"', '"nikto -host {alvo}"', True),
+    ("TLS AUDIT", "WEB", "Certificado e cifras TLS aceitas (443).", "Certificate and accepted TLS ciphers (443).", "nmap --script ssl-enum-ciphers,ssl-cert -p443", "", '"nmap --script ssl-enum-ciphers,ssl-cert -p443 {alvo}"', True),
     ("DNS RECORDS", "ENUM", "Consulta registros DNS do domínio.", "Queries DNS records of the domain.", "nslookup", ', rotuloAlvo = "Domain", exemploAlvo = "e.g.: example.com"', '"nslookup {alvo}"', True),
     ("DNS ANY", "ENUM", "Consulta ANY contra um servidor DNS.", "ANY query against a DNS server.", "dig @{alvo} {extra} ANY", ', precisaExtra = true, rotuloAlvo = "DNS server", exemploAlvo = "e.g.: 192.0.2.1", rotuloExtra = "Domain", exemploExtra = "e.g.: example.com"', '"nslookup -type=any {alvo}"', True),
     ("SUBDOMAINS", "ENUM", "Força subdomínios DNS.", "Brute-forces DNS subdomains.", "gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver 192.0.2.1:53", ', rotuloAlvo = "Domain", exemploAlvo = "e.g.: example.com", ferramenta = "gobuster"', 'f"gobuster dns -d {{alvo}} -w {_WORDLIST_SUBDOMAINS} --no-error --resolver 192.0.2.1:53"', True),
     ("SMB ENUM", "ENUM", "Enumera shares e usuários SMB.", "Enumerates SMB shares and users.", "nmap --script smb-enum-shares,smb-enum-users -p445", "", '"nmap --script smb-enum-shares,smb-enum-users -p445 {alvo}"', True),
     ("FTP ANON", "ENUM", "Verifica login FTP anônimo.", "Checks anonymous FTP login.", "nmap --script ftp-anon -p21", "", '"nmap --script ftp-anon -p21 {alvo}"', True),
+    ("SSH AUDIT", "ENUM", "Algoritmos e métodos de autenticação SSH.", "SSH algorithms and auth methods enumeration.", "nmap --script ssh2-enum-algos,ssh-auth-methods -p22", "", '"nmap --script ssh2-enum-algos,ssh-auth-methods -p22 {alvo}"', True),
     ("SSL/TLS INFO", "ENUM", "Certificado e protocolo TLS do host.", "Certificate and TLS protocol of the host.", "openssl s_client -connect", ', rotuloAlvo = "host:443", exemploAlvo = "e.g.: example.com:443"', '"echo | openssl s_client -connect {alvo} 2>/dev/null | openssl x509 -noout -text 2>/dev/null | head -40"', True),
     ("WHOIS", "ENUM", "Consulta registro do domínio.", "Queries whois records for a domain.", "whois", ', rotuloAlvo = "Domain", exemploAlvo = "e.g.: example.com"', "_WHOIS_CMD", True),
     ("PUBLIC IP", "ENUM", "IP público visto da internet.", "Public IP seen from the internet.", "curl -fsS --max-time 10 https://ifconfig.me/ip", ', precisaAlvo = false', '"curl -fsS --max-time 10 https://ifconfig.me/ip"', True),
@@ -91,7 +95,8 @@ TEMPO_ESTIMADO = {
     "CAPABILITIES": "~30 s", "TERMUX SERVICES": "~5 s", "WIFI INFO": "~5 s",
     "TCP CONNECT TEST": "~10 s", "LOG ANALYZER": "~10 s", "HASH ID": "~5 s",
     "JOHN": "~2 min", "JOHN SHOW": "~5 s", "HASHCAT MD5": "~2 min",
-    "AUTO PENTEST": "~3 min", "PUBLIC IP": "~10 s", "SPEED TEST": "~30 s",
+    "AUTO PENTEST": "~3 min", "AGGRESSIVE SCAN": "~3 min", "SERVICE SCAN": "~2 min",
+    "SSH AUDIT": "~30 s", "TLS AUDIT": "~1 min", "PUBLIC IP": "~10 s", "SPEED TEST": "~30 s",
     "DEVICE HEALTH": "~10 s",
 }
 FERRAMENTAS_OVERRIDE = {
@@ -113,7 +118,7 @@ LIMITACOES_OVERRIDE = {
     "WIFI INFO": "SSID/BSSID podem vir ocultos por restricao do Android.",
     "NIKTO": "Wrapper ~/bin/nikto encaminha args ao nikto.pl; TLS nao disponivel (so HTTP).",
 }
-IMPACTO_ALTO = {"FULL PORTS", "VULN SCAN", "VULN TARGETED", "AUTO PENTEST", "JOHN", "HASHCAT MD5"}
+IMPACTO_ALTO = {"FULL PORTS", "VULN SCAN", "VULN TARGETED", "AUTO PENTEST", "JOHN", "HASHCAT MD5", "AGGRESSIVE SCAN", "SERVICE SCAN"}
 
 
 def meta(p):

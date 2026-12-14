@@ -737,12 +737,15 @@ CATALOGO_SCANS = {
         ('VULN SCAN', 'Scripts de vulnerabilidade do nmap contra o alvo.'),
         ('VULN TARGETED', 'Scripts vuln em 80,443,445,3389 (portas substituíveis).'),
         ('BANNER GRAB', 'Captura o banner do serviço com netcat.'),
+        ('AGGRESSIVE SCAN', 'Varredura agressiva: versões, scripts padrão e rotas (top 100).'),
+        ('SERVICE SCAN', 'Versões de serviço em todas as portas comuns abertas.'),
     ],
     "WEB": [
         ('HTTP HEADERS', 'Status e headers de uma URL autorizada.'),
         ('HTTP RESPONSE', 'Primeiros 200 KB da página para inspeção local.'),
         ('GOBUSTER DIRS', 'Força diretórios web comuns.'),
         ('NIKTO', 'Scan de vulnerabilidades de servidor web.'),
+        ('TLS AUDIT', 'Certificado e cifras TLS aceitas (443).'),
     ],
     "ENUM": [
         ('DNS RECORDS', 'Consulta registros DNS do domínio.'),
@@ -750,6 +753,7 @@ CATALOGO_SCANS = {
         ('SUBDOMAINS', 'Força subdomínios DNS.'),
         ('SMB ENUM', 'Enumera shares e usuários SMB.'),
         ('FTP ANON', 'Verifica login FTP anônimo.'),
+        ('SSH AUDIT', 'Algoritmos e métodos de autenticação SSH.'),
         ('SSL/TLS INFO', 'Certificado e protocolo TLS do host.'),
         ('WHOIS', 'Consulta registro do domínio.'),
         ('PUBLIC IP', 'IP público visto da internet.'),
