@@ -69,27 +69,50 @@ def carregar_relatorios():
             mm = RE_CAMPO.match(linha)
             if mm and mm.group(1) not in campos:
                 campos[mm.group(1)] = mm.group(2).strip()
-        portas = []
-        hosts_up = []
-        atual = None
-        for linha in texto.splitlines():
-            mh = re.match(r"Nmap scan report for (?:\S+ )?\((\d+\.\d+\.\d+\.\d+)\)", linha)
-            if mh:
-                atual = mh.group(1)
-                continue
-            mh = re.match(r"Nmap scan report for (\S+)", linha)
-            if mh:
-                atual = mh.group(1).rstrip(")")
-                continue
-            if "Host is up" in linha and atual and atual not in hosts_up:
-                hosts_up.append(atual)
-            mp = RE_PORTA.match(linha.strip())
-            if mp and atual:
-                portas.append({"porta": int(mp.group(1)), "proto": mp.group(2),
-                               "servico": mp.group(3), "versao": (mp.group(4) or "").strip(),
-                               "host": atual})
-        certs = RE_CERT_FIM.findall(texto)
-        cn = RE_CERT_CN.search(texto)
+        estrut = None
+        sidecar = arq.with_name(arq.name.rsplit(".", 1)[0] + ".json")
+        if sidecar.is_file():
+            try:
+                cand = json.loads(sidecar.read_text(encoding="utf-8", errors="ignore"))
+                if cand.get("schema") == 1:
+                    estrut = cand
+            except Exception:
+                estrut = None
+        if estrut:
+            achados = estrut.get("findings") or []
+            portas = [{"porta": f["porta"], "proto": f["proto"], "servico": f["servico"],
+                       "versao": f.get("versao", ""), "host": f.get("host", "")}
+                      for f in achados if f.get("type") == "port"]
+            hosts_up = sorted({f["host"] for f in achados if f.get("type") == "host_up"})
+            cert_fim = estrut.get("cert_fim", "")
+            cert_cn = estrut.get("cert_cn", "")
+            nikto = [f.get("linha", "") for f in achados if f.get("type") == "nikto"][:20]
+        else:
+            portas = []
+            hosts_up = []
+            atual = None
+            for linha in texto.splitlines():
+                mh = re.match(r"Nmap scan report for (?:\S+ )?(\(\d+\.\d+\.\d+\.\d+\))", linha)
+                if mh:
+                    atual = mh.group(1).strip("()")
+                    continue
+                mh = re.match(r"Nmap scan report for (\S+)", linha)
+                if mh:
+                    atual = mh.group(1).rstrip(")")
+                    continue
+                if "Host is up" in linha and atual and atual not in hosts_up:
+                    hosts_up.append(atual)
+                mp = RE_PORTA.match(linha.strip())
+                if mp and atual:
+                    portas.append({"porta": int(mp.group(1)), "proto": mp.group(2),
+                                   "servico": mp.group(3), "versao": (mp.group(4) or "").strip(),
+                                   "host": atual})
+            certs = RE_CERT_FIM.findall(texto)
+            cn = RE_CERT_CN.search(texto)
+            cert_fim = certs[-1] if certs else ""
+            cert_cn = cn.group(1) if cn else ""
+            nikto = [l.strip() for l in texto.splitlines()
+                     if l.strip().startswith("+ [")][:20]
         relatorios.append({
             "base": arq.name.rsplit(".", 1)[0],
             "perfil": campos.get("PROFILE", ""),
@@ -99,10 +122,9 @@ def carregar_relatorios():
             "data": _data_do_relatorio(texto, arq),
             "portas": portas,
             "hosts_up": sorted(set(hosts_up)),
-            "cert_fim": certs[-1] if certs else "",
-            "cert_cn": cn.group(1) if cn else "",
-            "nikto": [l.strip() for l in texto.splitlines()
-                      if l.strip().startswith("+ [")][:20],
+            "cert_fim": cert_fim,
+            "cert_cn": cert_cn,
+            "nikto": nikto,
         })
     relatorios.sort(key=lambda r: r["data"], reverse=True)
     return relatorios
@@ -114,9 +136,10 @@ _CACHE = {"sig": None, "relatorios": None, "agg": None}
 def _assinatura():
     itens = []
     try:
-        for arq in sorted(REL_DIR.glob("*.txt")):
-            st = arq.stat()
-            itens.append((arq.name, st.st_mtime_ns, st.st_size))
+        for padrao in ("*.txt", "*.json"):
+            for arq in sorted(REL_DIR.glob(padrao)):
+                st = arq.stat()
+                itens.append((arq.name, st.st_mtime_ns, st.st_size))
     except Exception:
         pass
     return tuple(itens)
@@ -166,6 +189,24 @@ def dados_cached():
     agg = agregar(rel, _nomes_tailscale())
     _CACHE.update(sig=sig, relatorios=rel, agg=agg)
     return rel, agg
+
+
+def _tipo_host(ip, nome, portas):
+    n = (nome or "").lower()
+    if ip == "192.0.2.1" or "gateway" in n:
+        return "gateway"
+    if "umbrel" in n:
+        return "server"
+    if "arch" in n:
+        return "notebook"
+    if "poco" in n or "redmi" in n or "phone" in n:
+        return "phone"
+    conjunto = {p["porta"] for p in portas.values()}
+    if conjunto & {9100, 515} or any("printer" in p["servico"] for p in portas.values()):
+        return "printer"
+    if 22 in conjunto and 443 in conjunto:
+        return "server"
+    return "host"
 
 
 def agregar(relatorios, nomes=None):
@@ -243,7 +284,7 @@ def agregar(relatorios, nomes=None):
     por_dia = Counter(r["data"].strftime("%Y-%m-%d") for r in relatorios)
     dias = sorted(por_dia)[-14:]
     return {
-        "hosts": [{"ip": ip, "nome": h.get("nome", ""),
+        "hosts": [{"ip": ip, "nome": h.get("nome", ""), "tipo": _tipo_host(ip, h.get("nome", ""), h["portas"]),
                    "ultimo": h["ultimo"].strftime("%d/%m %H:%M") if h["ultimo"] else "",
                    "portas": [h["portas"][k] for k in sorted(h["portas"],
                                                              key=lambda k: int(k.split("/")[0]))]}
@@ -323,6 +364,8 @@ def _mapa_svg(hosts):
         svcs = " ".join(f"{p['porta']}/{p['servico']}" for p in h["portas"][:3])
         sub = (h["ip"] + " " + svcs).strip() if nome else svcs
         partes.append(f'<line x1="{cx}" y1="156" x2="{x:.0f}" y2="{y-18}" stroke="#12664A" stroke-width="2"/>')
+        _icones = {"gateway": "🌐", "server": "🖥️", "notebook": "💻", "phone": "📱", "printer": "🖨️", "host": "📟"}
+        partes.append(f'<text x="{x:.0f}" y="{y-26}" font-size="16" text-anchor="middle">{_icones.get(h.get("tipo", "host"), "📟")}</text>')
         partes.append(f'<circle cx="{x:.0f}" cy="{y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>')
         partes.append(f'<text x="{x:.0f}" y="{y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">{_html.escape(rotulo)}</text>')
         partes.append(f'<text x="{x:.0f}" y="{y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">{_html.escape(sub)}</text>')
@@ -423,6 +466,8 @@ async function renderDash() {
     svg += `<line x1="${cx}" y1="156" x2="${x}" y2="${y-18}" stroke="#12664A" stroke-width="2"/>`;
     svg += `<circle cx="${x}" cy="${y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>`;
     svg += `<text x="${x}" y="${y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">${esc(h.nome || h.ip)}</text>`;
+    const ICONS = {gateway:'🌐', server:'🖥️', notebook:'💻', phone:'📱', printer:'🖨️', host:'📟'};
+    svg += `<text x="${x}" y="${y-26}" font-size="16" text-anchor="middle">${ICONS[h.tipo] || '📟'}</text>`;
     const svcs = h.portas.slice(0,3).map(p => p.porta+'/'+p.servico).join(' ');
     const sub = h.nome ? h.ip + ' ' + svcs : svcs;
     svg += `<text x="${x}" y="${y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">${esc(sub)}</text>`;

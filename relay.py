@@ -1922,6 +1922,17 @@ def _subir_relatorio(origem, nome, tentativas=4):
     except Exception as e:
         return nome
     docs = _documentos_no_arch(destino, destino.name) or _converter_no_arch(destino, destino.name)
+    try:
+        import scan_structured
+        scan_structured.gerar_sidecar(destino)
+    except Exception as _e:
+        print(f"[SCAN] sidecar estruturado falhou p/ {destino.name}: {_e}", flush=True)
+    try:
+        _nota = pad_store.nota_de_scan(destino, destino.name)
+        if _nota:
+            socketio.emit('pad_atualizada', _nota)
+    except Exception as _e:
+        print(f"[PAD] nota de scan falhou p/ {destino.name}: {_e}", flush=True)
     if docs:
         return ", ".join(docs)
     return destino.name
