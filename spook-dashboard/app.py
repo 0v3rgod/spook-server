@@ -11,6 +11,7 @@ import csv
 import glob
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,9 @@ REL_DIR = Path(os.environ.get("SPOOK_RELATORIOS_DIR",
                               str(Path.home() / "spook-relay/data/relatorios")))
 PAD_DIR = Path(os.environ.get("SPOOK_PAD_DIR",
                               str(Path.home() / "spook-relay/data/pad")))
+NETWORK_FILE = Path(os.environ.get(
+    "SPOOK_NETWORK_FILE",
+    str(Path(__file__).resolve().parent / "network.json")))
 
 RE_CAMPO = re.compile(r"^\s*(PROFILE|TARGET|DATE|HOST|COMMAND|SOURCE|INVESTIGATION)\s*:\s*(.*)$")
 RE_PORTA = re.compile(r"^(\d+)/(tcp|udp)\s+open\s+(\S+)(?:\s+(.*))?$", re.M)
@@ -151,7 +155,31 @@ def _assinatura():
                 itens.append((arq.name, st.st_mtime_ns, st.st_size))
     except Exception:
         pass
+    try:
+        stn = NETWORK_FILE.stat()
+        itens.append(("__network__", stn.st_mtime_ns, stn.st_size))
+    except Exception:
+        itens.append(("__network__", 0, 0))
     return tuple(itens)
+
+
+def _carregar_rede():
+    """Snapshot opcional de descoberta LAN (gerado por atualizar_rede.py).
+    Formato: {"gerado_em": "...", "dispositivos": [{"ip": "...", "nome": "..."}]}"""
+    try:
+        if NETWORK_FILE.is_file():
+            d = json.loads(NETWORK_FILE.read_text(encoding="utf-8"))
+            disps = []
+            for item in d.get("dispositivos") or []:
+                ip = str(item.get("ip") or "").strip()
+                if ip:
+                    disps.append({"ip": ip, "nome": str(item.get("nome") or "").strip(),
+                                  "mac": str(item.get("mac") or "").strip(),
+                                  "vendor": str(item.get("vendor") or "").strip()})
+            return disps, str(d.get("gerado_em") or "")
+    except Exception:
+        pass
+    return [], ""
 
 
 _NOMES_PADRAO = {
@@ -196,7 +224,9 @@ def dados_cached():
         if _CACHE["sig"] == sig and _CACHE["agg"] is not None:
             return _CACHE["relatorios"], _CACHE["agg"]
         rel = carregar_relatorios()
-        agg = agregar(rel, _nomes_tailscale())
+        descobertos, gerado_em = _carregar_rede()
+        agg = agregar(rel, _nomes_tailscale(), descobertos)
+        agg["rede"] = {"gerado_em": gerado_em, "total": len(descobertos)}
         _CACHE.update(sig=sig, relatorios=rel, agg=agg)
         return rel, agg
 
@@ -237,7 +267,7 @@ def _agrupar_investigacoes(relatorios):
     return saida
 
 
-def agregar(relatorios, nomes=None):
+def agregar(relatorios, nomes=None, descobertos=None):
     hosts = {}
     for rel in sorted(relatorios, key=lambda r: r["data"]):
         ips = set(rel["hosts_up"])
@@ -322,11 +352,30 @@ def agregar(relatorios, nomes=None):
     investigacoes = _agrupar_investigacoes(relatorios)
     perfis = [{"nome": n, "total": t} for n, t in
               Counter((r["perfil"] or "?") for r in relatorios).most_common(10)]
+    desc_ips = {d["ip"] for d in (descobertos or [])}
+    for d in (descobertos or []):
+        ip = d["ip"]
+        if ip not in hosts:
+            hosts[ip] = {"ip": ip, "nome": d.get("nome") or (nomes or {}).get(ip, ""),
+                         "portas": {}, "ultimo": None, "primeiro": None, "scans": 0}
+        elif d.get("nome") and not hosts[ip].get("nome"):
+            hosts[ip]["nome"] = d["nome"]
+    svc_conta = Counter()
+    svc_hosts = {}
+    for ip, h in hosts.items():
+        for p in h["portas"].values():
+            svc_conta[p["servico"]] += 1
+            svc_hosts.setdefault(p["servico"], set()).add(ip)
+    top_portas = [{"servico": s, "total": t, "hosts": len(svc_hosts.get(s, ()))}
+                  for s, t in svc_conta.most_common(8)]
+    sem_scan = sum(1 for h in hosts.values() if not h.get("scans"))
     return {
         "hosts": [{"ip": ip, "nome": h.get("nome", ""), "tipo": _tipo_host(ip, h.get("nome", ""), h["portas"]),
                    "ultimo": h["ultimo"].strftime("%d/%m %H:%M") if h["ultimo"] else "",
                    "primeiro": h["primeiro"].strftime("%d/%m %H:%M") if h.get("primeiro") else "",
                    "scans": h.get("scans", 0),
+                   "descoberto": ip in desc_ips,
+                   "sem_scan": not h.get("scans"),
                    "portas": [h["portas"][k] for k in sorted(h["portas"],
                                                              key=lambda k: int(k.split("/")[0]))]}
                   for ip, h in sorted(hosts.items())],
@@ -335,12 +384,15 @@ def agregar(relatorios, nomes=None):
         "historico": [{"dia": d, "total": por_dia.get(d, 0)} for d in dias],
         "investigacoes": investigacoes,
         "perfis": perfis,
+        "top_portas": top_portas,
         "totais": {
             "relatorios": len(relatorios),
             "hosts": len(hosts),
             "portas_abertas": sum(len(h["portas"]) for h in hosts.values()),
             "findings": len(findings),
             "investigacoes": len(investigacoes),
+            "descobertos": len(desc_ips),
+            "hosts_sem_scan": sem_scan,
             "ultimo_scan": max((r["data"] for r in relatorios), default=None),
         },
     }
@@ -454,6 +506,8 @@ def host_detalhe(ip):
         "primeiro": min(datas).strftime("%d/%m/%Y %H:%M") if datas else "",
         "ultimo": max(datas).strftime("%d/%m/%Y %H:%M") if datas else "",
         "scans": len(envolvidos),
+        "descoberto": bool((entrada or {}).get("descoberto")),
+        "sem_scan": not envolvidos,
         "portas": (entrada or {}).get("portas", []),
         "recentes": [_resumo_relatorio(r) for r in envolvidos[:10]],
     }, 200
@@ -515,26 +569,35 @@ import html as _html
 def _mapa_svg(hosts):
     gw = "192.0.2.1" if any(h["ip"] == "192.0.2.1" for h in hosts) else (hosts[0]["ip"] if hosts else "—")
     outros = [h for h in hosts if h["ip"] != gw]
-    W, H, cx = 900, 340, 450
+    cols = min(5, max(1, len(outros)))
+    rows = (len(outros) + cols - 1) // cols if outros else 1
+    W, H, cx = 900, 190 + rows * 100, 450
     partes = [f'<svg viewBox="0 0 {W} {H}" width="100%">']
     partes.append(f'<circle cx="{cx}" cy="42" r="22" fill="#10161D" stroke="#5CE1E6"/>'
                   f'<text x="{cx}" y="38" fill="#5CE1E6" font-size="11" text-anchor="middle">Internet</text>')
     partes.append(f'<line x1="{cx}" y1="64" x2="{cx}" y2="110" stroke="#00C853" stroke-width="2"/>')
-    partes.append(f'<circle cx="{cx}" cy="132" r="24" fill="#0B1016" stroke="#00C853" stroke-width="2"/>'
+    partes.append(f'<circle cx="{cx}" cy="132" r="24" fill="#0B1016" stroke="#FFC400" stroke-width="2"/>'
                   f'<text x="{cx}" y="128" fill="#00C853" font-size="11" text-anchor="middle">{_html.escape(gw)}</text>'
                   f'<text x="{cx}" y="143" fill="#7C8A99" font-size="9" text-anchor="middle">Gateway</text>')
     for i, h in enumerate(outros):
-        x = 70 + (W - 140) * (0.5 if len(outros) == 1 else i / (len(outros) - 1))
-        y = 250
+        col, row = i % cols, i // cols
+        na_linha = min(cols, len(outros) - row * cols)
+        x = 450 if na_linha == 1 else 90 + (W - 180) * (col / (na_linha - 1))
+        y = 240 + row * 100
         nome = h.get("nome") or ""
         rotulo = nome if nome else h["ip"]
         svcs = " ".join(f"{p['porta']}/{p['servico']}" for p in h["portas"][:3])
-        sub = (h["ip"] + " " + svcs).strip() if nome else svcs
-        partes.append(f'<line x1="{cx}" y1="156" x2="{x:.0f}" y2="{y-18}" stroke="#12664A" stroke-width="2"/>')
+        if h.get("sem_scan"):
+            sub = (h["ip"] + " · sem scan") if nome else "sem scan"
+        else:
+            sub = (h["ip"] + " " + svcs).strip() if nome else svcs
+        cor_tipo = _CORES_TIPO.get(h.get("tipo", "host"), "#90A4AE")
+        tracejado = ' stroke-dasharray="4 3"' if h.get("sem_scan") else ""
+        partes.append(f'<line x1="{cx}" y1="156" x2="{x:.0f}" y2="{y-18}" stroke="{cor_tipo}" stroke-width="2" opacity="0.55"/>')
         _icones = {"gateway": "🌐", "server": "🖥️", "notebook": "💻", "phone": "📱", "printer": "🖨️", "host": "📟"}
         partes.append(f'<g class="hostnode" data-ip="{_html.escape(h["ip"], quote=True)}">')
         partes.append(f'<text x="{x:.0f}" y="{y-26}" font-size="16" text-anchor="middle">{_icones.get(h.get("tipo", "host"), "📟")}</text>')
-        partes.append(f'<circle cx="{x:.0f}" cy="{y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>')
+        partes.append(f'<circle cx="{x:.0f}" cy="{y}" r="18" fill="#0B1016" stroke="{cor_tipo}" stroke-width="2"{tracejado}/>')
         partes.append(f'<text x="{x:.0f}" y="{y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">{_html.escape(rotulo)}</text>')
         partes.append(f'<text x="{x:.0f}" y="{y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">{_html.escape(sub)}</text></g>')
     partes.append("</svg>")
@@ -545,12 +608,111 @@ def _js_str(s):
     return str(s).replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
 
 
+def _cor_para(nome):
+    """Cor estavel por nome (mesmo algoritmo no JS: h = h*31 + code mod 360)."""
+    h = 0
+    for ch in str(nome or ""):
+        h = (h * 31 + ord(ch)) % 360
+    return f"hsl({h},65%,65%)"
+
+
+_CORES_TIPO = {"gateway": "#FFC400", "server": "#5CE1E6", "notebook": "#B388FF",
+               "phone": "#00C853", "printer": "#FF6B9D", "host": "#90A4AE"}
+
+
+def _relativo(dt):
+    try:
+        seg = max(0.0, (datetime.now() - dt).total_seconds())
+    except Exception:
+        return ""
+    if seg < 60:
+        return "agora"
+    if seg < 3600:
+        return f"há {int(seg // 60)}min"
+    if seg < 86400:
+        return f"há {int(seg // 3600)}h"
+    return f"há {int(seg // 86400)}d"
+
+
+def _relativo_str(s):
+    try:
+        return _relativo(datetime.strptime(s, "%d/%m/%Y %H:%M"))
+    except Exception:
+        pass
+    m = re.match(r"^(\d{2})/(\d{2}) (\d{2}):(\d{2})$", s or "")
+    if m:
+        try:
+            agora = datetime.now()
+            dt = datetime(agora.year, int(m.group(2)), int(m.group(1)),
+                          int(m.group(3)), int(m.group(4)))
+            if dt > agora:
+                dt = dt.replace(year=dt.year - 1)
+            return _relativo(dt)
+        except Exception:
+            pass
+    return s or "—"
+
+
+def _pill_perfil(nome):
+    cor = _cor_para(nome)
+    return (f'<span class="pill" style="--c:{cor};border-color:{cor};color:{cor}">'
+            f'{_html.escape(nome)}</span>')
+
+
+def _dot(nome):
+    return f'<span class="dot" style="background:{_cor_para(nome)}"></span>'
+
+
+def _donut_sev_html(agg):
+    cont = agg.get("findings_por_sev") or {}
+    total = sum(cont.values())
+    if not total:
+        return '<div class="meta">sem findings</div>'
+    cores = {"Crítico": "#FF3B3B", "Alto": "#FF6B4A", "Médio": "#FFC400",
+             "Baixo": "#5CE1E6", "Info": "#7C8A99"}
+    ordem = ["Crítico", "Alto", "Médio", "Baixo", "Info"]
+    circ = 2 * math.pi * 44
+    acc = 0.0
+    segs = []
+    for sev in ordem:
+        n = cont.get(sev, 0)
+        if not n:
+            continue
+        dash = circ * n / total
+        segs.append(
+            f'<circle cx="60" cy="60" r="44" fill="none" stroke="{cores[sev]}" stroke-width="15" '
+            f'stroke-dasharray="{dash:.1f} {circ - dash:.1f}" stroke-dashoffset="{-acc:.1f}" '
+            f'transform="rotate(-90 60 60)"><title>{_html.escape(sev)}: {n}</title></circle>')
+        acc += dash
+    legenda = "".join(
+        f'<div><span class="dot" style="background:{cores[s]}"></span>{_html.escape(s)}: <b>{cont[s]}</b></div>'
+        for s in ordem if cont.get(s))
+    return (f'<svg viewBox="0 0 120 120" width="120" height="120">'
+            f'<circle cx="60" cy="60" r="44" fill="none" stroke="#1E2A35" stroke-width="15"/>'
+            + "".join(segs) +
+            f'<text x="60" y="66" text-anchor="middle" fill="#E7E3F5" font-size="20" font-weight="700">{total}</text></svg>'
+            f'<div class="donut-leg">{legenda}</div>')
+
+
+def _servicos_html(agg):
+    lista = agg.get("top_portas") or []
+    if not lista:
+        return "sem dados"
+    mx = max(p["total"] for p in lista) or 1
+    return "".join(
+        f'<div class="barh-row"><span>{_html.escape(p["servico"])}</span>'
+        f'<div class="barh-track"><div class="barh-fill" style="width:{round(100 * p["total"] / mx)}%;background:{_cor_para(p["servico"])}"></div></div>'
+        f'<b>{p["total"]}</b></div>' for p in lista)
+
+
 def _linha_relatorio_html(r):
+    quando = r["data"].strftime("%d/%m/%Y %H:%M")
+    inv = f'{_dot(r["investigacao"])}{_html.escape(r["investigacao"])}' if r["investigacao"] else ""
     return (f'<tr class="click" data-base="{_html.escape(r["base"], quote=True)}">'
-            f'<td>{_html.escape(r["data"].strftime("%d/%m %H:%M"))}</td>'
-            f'<td>{_html.escape(r["perfil"])}</td>'
-            f'<td>{_html.escape(r["alvo"])}</td>'
-            f'<td>{_html.escape(r["investigacao"])}</td>'
+            f'<td><span title="{_html.escape(quando)}">{_html.escape(_relativo(r["data"]))}</span></td>'
+            f'<td>{_pill_perfil(r["perfil"])}</td>'
+            f'<td class="mono">{_html.escape(r["alvo"])}</td>'
+            f'<td>{inv}</td>'
             f'<td>{_html.escape(r["host"])}</td>'
             f'<td>{len(r["portas"])}</td></tr>')
 
@@ -562,7 +724,7 @@ def _perfis_html(agg):
     mx = max(p["total"] for p in lista) or 1
     return "".join(
         f'<div class="barh-row"><span>{_html.escape(p["nome"])}</span>'
-        f'<div class="barh-track"><div class="barh-fill" style="width:{round(100 * p["total"] / mx)}%"></div></div>'
+        f'<div class="barh-track"><div class="barh-fill" style="width:{round(100 * p["total"] / mx)}%;background:{_cor_para(p["nome"])}"></div></div>'
         f'<b>{p["total"]}</b></div>' for p in lista)
 
 
@@ -571,7 +733,7 @@ def _render_inicial(agg, st, relatorios=None):
     ultimo = t["ultimo_scan"].strftime("%d/%m %H:%M") if t["ultimo_scan"] else "—"
     cards = "".join(
         f'<div class="card"><b>{_html.escape(str(v))}</b><span>{_html.escape(k)}</span></div>'
-        for k, v in [("Relatórios", t["relatorios"]), ("Hosts vistos", t["hosts"]),
+        for k, v in [("Relatórios", t["relatorios"]), ("Dispositivos", t["hosts"]),
                      ("Portas abertas", t["portas_abertas"]), ("Findings", t["findings"]),
                      ("Investigações", t.get("investigacoes", 0)),
                      ("Último scan", ultimo)])
@@ -580,7 +742,7 @@ def _render_inicial(agg, st, relatorios=None):
         for f in agg["findings"]:
             ev = f.get("evidencia") or ""
             atr = f' class="click" data-ev="{_html.escape(ev, quote=True)}"' if ev else ""
-            linhas_f.append(f'<tr{atr}><td class="sev-{_html.escape(f["sev"])}">{_html.escape(f["sev"])}</td>'
+            linhas_f.append(f'<tr{atr}><td><span class="pill sev-{_html.escape(f["sev"])}">{_html.escape(f["sev"])}</span></td>'
                             f'<td>{_html.escape(f["titulo"])}</td><td>{_html.escape(f["alvo"])}</td>'
                             f'<td>{_html.escape(f["detalhe"])}</td></tr>')
         findings = ("<table><tr><th>Sev.</th><th>Finding</th><th>Alvo</th><th>Detalhe</th></tr>" +
@@ -593,8 +755,13 @@ def _render_inicial(agg, st, relatorios=None):
         f'title="{_html.escape(h["dia"])}: {h["total"]}"></div>'
         f'<div class="dia">{_html.escape(h["dia"][5:])}</div></div>'
         for h in agg["historico"]) or "sem dados"
+    def _host_label(h):
+        lbl = _html.escape(h["ip"]) + (f' <span class="nomehost">({_html.escape(h["nome"])})</span>' if h.get("nome") else "")
+        if h.get("sem_scan"):
+            lbl += ' <span class="pill pill-gray">sem scan</span>'
+        return lbl
     hosts_html = ("<table><tr><th>IP</th><th>Último scan</th><th>Scans</th><th>Portas abertas</th></tr>" +
-                  "".join(f'<tr class="click" data-ip="{_html.escape(h["ip"], quote=True)}"><td>{_html.escape(h["ip"])}{" (" + _html.escape(h["nome"]) + ")" if h.get("nome") else ""}</td><td>{_html.escape(h["ultimo"])}</td><td>{h.get("scans", 0)}</td><td>'
+                  "".join(f'<tr class="click" data-ip="{_html.escape(h["ip"], quote=True)}"><td class="mono">{_host_label(h)}</td><td>{_html.escape(_relativo_str(h["ultimo"]))}</td><td>{h.get("scans", 0)}</td><td>'
                           + _html.escape(" · ".join(f'{p["porta"]}/{p["proto"]} {p["servico"]}' for p in h["portas"]))
                           + "</td></tr>" for h in agg["hosts"]) + "</table>")
     def linha(k, v, ok):
@@ -606,16 +773,25 @@ def _render_inicial(agg, st, relatorios=None):
         f'<div>Memória: {st["mem_pct"]}% · Disco: {st["disco_pct"]}% · Load: {", ".join(str(x) for x in st["load"])}</div>' +
         f'<div>Arquivos de relatório: {st["relatorios_arquivos"]} · Notas SCANS no PAD: {st["notas_scans_pad"]} · Dashboard no ar há {st.get("uptime_s", 0) // 3600}h{(st.get("uptime_s", 0) % 3600) // 60}m</div>')
     invest_html = "".join(
-        f'<div class="invrow" data-inv="{_html.escape(i["nome"], quote=True)}"><b>{_html.escape(i["nome"])}</b> — {i["total"]} scan(s) · '
+        f'<div class="invrow" data-inv="{_html.escape(i["nome"], quote=True)}">{_dot(i["nome"])}<b>{_html.escape(i["nome"])}</b> — {i["total"]} scan(s) · '
         f'{_html.escape(", ".join(i["perfis"]))} · último {_html.escape(i["ultimo"])}</div>'
         for i in agg.get("investigacoes") or []) or \
         "Nenhuma investigação ainda — use o campo Investigation na aba Scans."
     reports_html = "".join(_linha_relatorio_html(r) for r in (relatorios or [])[:25]) or \
         '<tr><td colspan="6">sem relatórios</td></tr>'
+    rede = agg.get("rede") or {}
+    if rede.get("total"):
+        rede_txt = (f'{rede["total"]} dispositivo(s) no snapshot da LAN'
+                    f' (gerado em {_html.escape(rede.get("gerado_em") or "—")}) · '
+                    f'{t.get("hosts_sem_scan", 0)} sem scan ainda · tracejado = só descoberto')
+    else:
+        rede_txt = "Snapshot de descoberta LAN não carregado (spook-dashboard/network.json) — rode atualizar_rede.py no Arch."
     return {"__INVEST__": invest_html, "__AGORA__": _html.escape(st["agora"]), "__CARDS__": cards,
             "__MAPA__": _mapa_svg(agg["hosts"]), "__FINDINGS__": findings,
             "__HIST__": hist, "__HOSTS__": hosts_html, "__STATUS__": status_html,
-            "__PERFIS__": _perfis_html(agg), "__REPORTS__": reports_html}
+            "__PERFIS__": _perfis_html(agg), "__REPORTS__": reports_html,
+            "__SEVDONUT__": _donut_sev_html(agg), "__SERVICOS__": _servicos_html(agg),
+            "__REDE__": _html.escape(rede_txt)}
 
 
 PAGINA = """<!doctype html>
@@ -623,35 +799,58 @@ PAGINA = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SPOOK Dashboard — Scans</title>
 <style>
-  body{background:#05070A;color:#E7E3F5;font-family:system-ui,sans-serif;margin:0;padding:16px}
-  h1{color:#00C853;font-size:22px;margin:0} h2{color:#FFD400;font-size:15px;margin:18px 0 8px}
-  h3{margin:0;font-size:16px;color:#00C853} h4{margin:12px 0 6px;font-size:13px;color:#FFD400}
+  body{background:#05070A;color:#E7E3F5;font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;margin:0;padding:16px}
+  ::selection{background:#00C85366}
+  h1{color:#00C853;font-size:24px;margin:0;letter-spacing:.5px}
+  h2{color:#FFD400;font-size:15px;margin:22px 0 8px;border-left:4px solid #00C853;padding-left:9px;text-transform:uppercase;letter-spacing:1px}
+  h3{margin:0;font-size:16px;color:#00C853} h4{margin:14px 0 6px;font-size:13px;color:#FFD400;text-transform:uppercase;letter-spacing:.6px}
   .sub{color:#7C8A99;font-size:12px}
-  .toolbar{position:sticky;top:0;background:rgba(5,7,10,.96);padding:10px 0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #1E2A35}
+  .toolbar{position:sticky;top:0;background:rgba(5,7,10,.97);padding:10px 0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-bottom:1px solid #1E2A35}
   .toolbar input,.toolbar select{background:#0B1016;color:#E7E3F5;border:1px solid #1E2A35;border-radius:6px;padding:7px 9px;font-size:13px;max-width:100%}
   .toolbar input[type=search]{min-width:200px;flex:1}
+  .toolbar input:focus,.toolbar select:focus{outline:2px solid #00C85366;border-color:#00C853}
   .btn{background:#0B1016;color:#5CE1E6;border:1px solid #1E2A35;border-radius:6px;padding:7px 11px;font-size:12px;cursor:pointer;text-decoration:none;display:inline-block}
   .btn:hover{border-color:#00C853;color:#00C853}
+  .btn.active{background:#00C853;color:#05070A;border-color:#00C853;font-weight:700}
   .btn:disabled{opacity:.4;cursor:default}
+  kbd{background:#10161D;border:1px solid #2A3A49;border-bottom-width:2px;border-radius:4px;padding:1px 6px;font-family:ui-monospace,monospace;font-size:11px;color:#5CE1E6}
   .cards{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
-  .card{background:#0B1016;border:1px solid #1E2A35;border-radius:8px;padding:12px 16px;min-width:120px;flex:1}
-  .card b{display:block;font-size:26px;color:#00C853;white-space:nowrap} .card span{color:#7C8A99;font-size:12px}
+  .card{background:linear-gradient(180deg,#0D141D,#0B1016);border:1px solid #1E2A35;border-top:3px solid #00C853;border-radius:8px;padding:12px 16px;min-width:120px;flex:1}
+  .card:nth-child(2){border-top-color:#FFC400}.card:nth-child(3){border-top-color:#5CE1E6}
+  .card:nth-child(4){border-top-color:#FF6B4A}.card:nth-child(5){border-top-color:#B388FF}
+  .card b{display:block;font-size:27px;color:#E7E3F5;white-space:nowrap;line-height:1.2}
+  .card span{color:#7C8A99;font-size:12px;text-transform:uppercase;letter-spacing:.6px}
   .box{background:#0B1016;border:1px solid #1E2A35;border-radius:8px;padding:12px;margin-top:10px}
   .tablewrap{overflow-x:auto}
-  table{border-collapse:collapse;width:100%;font-size:13px} th,td{padding:5px 8px;text-align:left;border-bottom:1px solid #1E2A35;vertical-align:top}
-  tr.click{cursor:pointer} tr.click:hover td{background:#10161D}
-  .sev-Crítico{color:#FF3B3B;font-weight:700}.sev-Alto{color:#FF6B4A;font-weight:700}
-  .sev-Médio{color:#FFC400;font-weight:700}.sev-Baixo{color:#5CE1E6}.sev-Info{color:#7C8A99}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th{color:#7C8A99;text-transform:uppercase;font-size:11px;letter-spacing:.6px}
+  th,td{padding:6px 8px;text-align:left;border-bottom:1px solid #1E2A35;vertical-align:top}
+  tbody tr:nth-child(even) td{background:#0D131B}
+  tr.click{cursor:pointer} tr.click:hover td{background:#101A26}
+  tr.sel td{background:#0E2E1D!important;box-shadow:inset 3px 0 0 #00C853}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+  .nomehost{color:#7C8A99}
+  .pill{display:inline-block;padding:1px 9px;border:1px solid;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap;background:color-mix(in srgb,var(--c,#5CE1E6) 14%,transparent)}
+  .pill-gray{--c:#90A4AE;color:#90A4AE;border-color:#90A4AE;font-weight:600}
+  .sev-Crítico{--c:#FF3B3B;color:#FF3B3B;border-color:#FF3B3B}
+  .sev-Alto{--c:#FF6B4A;color:#FF6B4A;border-color:#FF6B4A}
+  .sev-Médio{--c:#FFC400;color:#FFC400;border-color:#FFC400}
+  .sev-Baixo{--c:#5CE1E6;color:#5CE1E6;border-color:#5CE1E6}
+  .sev-Info{--c:#7C8A99;color:#7C8A99;border-color:#7C8A99}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px}
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .chip{background:#10161D;color:#7C8A99;border:1px solid #1E2A35;border-radius:20px;padding:4px 11px;font-size:12px;cursor:pointer}
   .chip.active{color:#05070A;background:#00C853;border-color:#00C853;font-weight:700}
+  .findgrid{display:grid;grid-template-columns:1fr 210px;gap:16px;align-items:start}
+  .donut{display:flex;align-items:center;gap:12px}
+  .donut-leg{font-size:12px;color:#7C8A99;line-height:1.7}
   .bars{display:flex;align-items:flex-end;gap:3px;height:110px;overflow-x:auto}
-  .bar{background:#00C853;min-width:10px;border-radius:3px 3px 0 0;flex:1}
+  .bar{background:linear-gradient(180deg,#00E676,#00A152);min-width:10px;border-radius:3px 3px 0 0;flex:1}
   .dia{font-size:8px;color:#7C8A99;transform:rotate(-45deg);transform-origin:top left;white-space:nowrap}
   .barh-row{display:grid;grid-template-columns:180px 1fr 42px;gap:8px;align-items:center;margin:5px 0;font-size:12px}
   .barh-row span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .barh-track{background:#05070A;border-radius:4px;height:14px}
-  .barh-fill{background:#00C853;height:14px;border-radius:4px}
+  .barh-fill{height:14px;border-radius:4px;background:#00C853}
   .ok{color:#00C853}.off{color:#FF3B3B}
   .invrow{cursor:pointer;padding:3px 0}.invrow:hover{color:#00C853}
   .hostnode{cursor:pointer}
@@ -659,22 +858,29 @@ PAGINA = """<!doctype html>
   .pager{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px;color:#7C8A99}
   .meta{color:#7C8A99;font-size:12px;margin:8px 0;white-space:pre-line}
   .hidden{display:none!important}
-  .modal{position:fixed;inset:0;background:rgba(0,0,0,.75);display:flex;align-items:flex-start;justify-content:center;padding:18px;z-index:50}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.78);display:flex;align-items:flex-start;justify-content:center;padding:18px;z-index:50}
   .modal-box{background:#0B1016;border:1px solid #1E2A35;border-radius:10px;max-width:920px;width:100%;max-height:92vh;overflow:auto;padding:16px}
   .modal-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
   pre{white-space:pre-wrap;word-break:break-word;font-size:12px;background:#05070A;padding:10px;border-radius:6px;line-height:1.45}
-  @media(max-width:760px){.grid2{grid-template-columns:1fr}.card{min-width:100px}.card b{font-size:21px}.barh-row{grid-template-columns:120px 1fr 36px}body{padding:10px}}
+  .legrow{display:flex;gap:8px;align-items:center;margin:4px 0;font-size:13px}
+  .swatch{display:inline-block;width:14px;height:14px;border-radius:4px;border:2px solid}
+  .keys{display:grid;grid-template-columns:150px 1fr;gap:5px 14px;font-size:13px;margin:6px 0}
+  .footer-hints{margin:26px 0 6px;border-top:1px solid #1E2A35;padding-top:10px;line-height:2}
+  ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#1E2A35;border-radius:5px}::-webkit-scrollbar-track{background:transparent}
+  @media(max-width:900px){.findgrid{grid-template-columns:1fr}}
+  @media(max-width:760px){.grid2{grid-template-columns:1fr}.card{min-width:100px}.card b{font-size:21px}.barh-row{grid-template-columns:120px 1fr 36px}body{padding:10px}.keys{grid-template-columns:110px 1fr}}
 </style></head><body>
 <h1>SPOOK Dashboard</h1>
 <div class="sub">Módulo Scans — somente leitura · atualizado <span id="agora">__AGORA__</span> · <span id="attIn">att em 60s</span></div>
 
 <div class="toolbar">
-  <input type="search" id="fQ" placeholder="Buscar perfil, alvo, investigação, arquivo…">
+  <input type="search" id="fQ" placeholder="Buscar perfil, alvo, investigação, arquivo… ( / )">
   <select id="fPerfil"><option value="">Todos os perfis</option></select>
   <select id="fInv"><option value="">Todas as investigações</option></select>
   <input type="text" id="fHost" placeholder="Host/IP alvo ou executor" size="18">
-  <button class="btn" id="btnRefresh" type="button">Atualizar</button>
-  <button class="btn" id="btnAuto" type="button">Auto: ligado</button>
+  <button class="btn" id="btnRefresh" type="button">Atualizar (r)</button>
+  <button class="btn" id="btnAuto" type="button">Auto: ligado (a)</button>
+  <button class="btn" id="btnHelp" type="button">Ajuda (?)</button>
   <a class="btn" href="/api/export?tipo=findings">CSV findings</a>
   <a class="btn" href="/api/export?tipo=reports">CSV relatórios</a>
   <a class="btn" href="/api/export?tipo=hosts">CSV hosts</a>
@@ -682,33 +888,43 @@ PAGINA = """<!doctype html>
 
 <div class="cards" id="cards">__CARDS__</div>
 <h2>Mapa de rede</h2><div class="box" id="mapa">__MAPA__</div>
-<h2>Findings</h2><div class="box" id="findingsWrap"><div class="chips" id="sevChips"></div><div class="tablewrap" id="findings">__FINDINGS__</div></div>
+<div class="sub" id="redeInfo">__REDE__</div>
+<h2>Findings</h2><div class="box" id="findingsWrap"><div class="chips" id="sevChips"></div><div class="findgrid"><div class="tablewrap" id="findings">__FINDINGS__</div><div id="sevDonut" class="donut">__SEVDONUT__</div></div></div>
 <h2>Investigações</h2><div class="box" id="invest">__INVEST__</div>
 <h2 id="reportsSec">Relatórios recentes</h2>
 <div class="box">
   <div class="tablewrap"><table>
-    <tr><th>Data</th><th>Perfil</th><th>Alvo</th><th>Investigação</th><th>Host exec.</th><th>Portas</th></tr>
+    <tr><th>Quando</th><th>Perfil</th><th>Alvo</th><th>Investigação</th><th>Host exec.</th><th>Portas</th></tr>
     <tbody id="reportsBody">__REPORTS__</tbody>
   </table></div>
   <div class="pager">
-    <button class="btn" id="btnPrev" type="button">◀ Anterior</button>
+    <button class="btn" id="btnPrev" type="button">◀ Anterior (p)</button>
     <span id="reportsInfo"></span>
-    <button class="btn" id="btnNext" type="button">Próxima ▶</button>
+    <button class="btn" id="btnNext" type="button">Próxima (n) ▶</button>
   </div>
 </div>
 <div class="grid2">
   <div><h2>Perfis mais usados</h2><div class="box" id="perfis">__PERFIS__</div></div>
-  <div><h2>Histórico de scans (30 dias)</h2><div class="box"><div class="bars" id="hist">__HIST__</div></div></div>
+  <div id="histBox"><h2>Histórico de scans (30 dias)</h2>
+    <div style="display:flex;gap:6px;margin-bottom:6px">
+      <button class="btn active" id="btnHistBarras" type="button">Barras</button>
+      <button class="btn" id="btnHistArea" type="button">Área (t)</button>
+    </div>
+    <div class="box" style="margin-top:0"><div id="hist">__HIST__</div></div>
+  </div>
 </div>
+<h2>Serviços mais vistos</h2><div class="box" id="servicos">__SERVICOS__</div>
 <h2>Hosts e portas (estado mais recente)</h2><div class="box"><div class="tablewrap" id="hosts">__HOSTS__</div></div>
 <div class="box hidden" id="hostPanel">
   <div class="modal-head"><h3 id="hostTitulo"></h3><button class="btn" type="button" onclick="closeHost()">✕ Fechar</button></div>
   <div class="meta" id="hostMeta"></div>
   <div class="tablewrap" id="hostPortas"></div>
   <h4>Relatórios recentes deste host</h4>
-  <div class="tablewrap"><table><tr><th>Data</th><th>Perfil</th><th>Alvo</th><th>Portas</th></tr><tbody id="hostRecentes"></tbody></table></div>
+  <div class="tablewrap"><table><tr><th>Quando</th><th>Perfil</th><th>Alvo</th><th>Portas</th></tr><tbody id="hostRecentes"></tbody></table></div>
 </div>
 <h2>Estado do hub</h2><div class="box" id="status">__STATUS__</div>
+
+<div class="sub footer-hints">Teclas: <kbd>/</kbd> buscar · <kbd>?</kbd> ajuda · <kbd>j</kbd>/<kbd>k</kbd> navegar relatórios · <kbd>Enter</kbd> abrir · <kbd>n</kbd>/<kbd>p</kbd> páginas · <kbd>r</kbd> atualizar · <kbd>a</kbd> auto · <kbd>t</kbd> gráfico · <kbd>1</kbd>–<kbd>6</kbd> seções · <kbd>Esc</kbd> fechar</div>
 
 <div class="modal hidden" id="reportModal">
   <div class="modal-box">
@@ -719,11 +935,88 @@ PAGINA = """<!doctype html>
   </div>
 </div>
 
+<div class="modal hidden" id="helpModal">
+  <div class="modal-box">
+    <div class="modal-head"><h3>Ajuda — atalhos, legenda e como ler</h3><button class="btn" type="button" onclick="closeHelp()">✕ Fechar (Esc)</button></div>
+
+    <h4>Como ler o painel</h4>
+    <div class="meta">Os cards são o resumo geral. O mapa mostra a rede: Internet → gateway → dispositivos (clique num nó para o detalhe do host). Findings são alertas derivados das portas/serviços vistos; clique num finding para abrir o relatório-evidência. Investigações agrupam scans feitos sob o mesmo nome no app; clicar filtra a tabela de relatórios. Datas aparecem relativas (“há 2h”) — passe o mouse para a data completa.</div>
+
+    <h4>Legenda — severidade dos findings</h4>
+    <div class="legrow"><span class="pill sev-Crítico">Crítico</span> exige atenção imediata (ex.: certificado expirado)</div>
+    <div class="legrow"><span class="pill sev-Alto">Alto</span> risco relevante (ex.: TLS expirando)</div>
+    <div class="legrow"><span class="pill sev-Médio">Médio</span> exposição a revisar (ex.: API interna na LAN)</div>
+    <div class="legrow"><span class="pill sev-Baixo">Baixo</span> observação (ex.: SSH na LAN, serviço não identificado)</div>
+    <div class="legrow"><span class="pill sev-Info">Info</span> informativo (ex.: DNS, relay SPOOK)</div>
+
+    <h4>Legenda — cores do mapa (tipo de dispositivo)</h4>
+    <div class="legrow"><span class="swatch" style="border-color:#FFC400"></span> gateway (roteador)</div>
+    <div class="legrow"><span class="swatch" style="border-color:#5CE1E6"></span> servidor</div>
+    <div class="legrow"><span class="swatch" style="border-color:#B388FF"></span> notebook</div>
+    <div class="legrow"><span class="swatch" style="border-color:#00C853"></span> celular</div>
+    <div class="legrow"><span class="swatch" style="border-color:#FF6B9D"></span> impressora</div>
+    <div class="legrow"><span class="swatch" style="border-color:#90A4AE"></span> host genérico</div>
+    <div class="legrow"><span class="swatch" style="border-color:#90A4AE;border-style:dashed"></span> <b>tracejado = “sem scan”</b>: dispositivo descoberto na LAN, mas ainda sem nenhum relatório</div>
+    <div class="meta">A cor de cada perfil de scan e de cada investigação é uma identidade visual fixa derivada do nome (hash) — serve só para reconhecer o mesmo perfil/investigação em lugares diferentes, sem significado de risco.</div>
+
+    <h4>Atalhos de teclado</h4>
+    <div class="keys">
+      <span><kbd>/</kbd></span><span>ir para a busca</span>
+      <span><kbd>?</kbd></span><span>abrir/fechar esta ajuda</span>
+      <span><kbd>j</kbd> / <kbd>k</kbd></span><span>descer / subir na tabela de relatórios</span>
+      <span><kbd>Enter</kbd> ou <kbd>o</kbd></span><span>abrir o relatório selecionado</span>
+      <span><kbd>n</kbd> / <kbd>p</kbd></span><span>próxima / anterior página de relatórios</span>
+      <span><kbd>r</kbd></span><span>atualizar o painel agora</span>
+      <span><kbd>a</kbd></span><span>ligar/desligar a atualização automática (60s)</span>
+      <span><kbd>t</kbd></span><span>alternar gráfico de histórico: barras / área</span>
+      <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd> <kbd>5</kbd> <kbd>6</kbd></span><span>ir para Findings, Relatórios, Investigações, Histórico, Hosts, Estado do hub</span>
+      <span><kbd>0</kbd></span><span>voltar ao topo</span>
+      <span><kbd>Esc</kbd></span><span>fechar modais/painéis e limpar a seleção</span>
+    </div>
+    <div class="meta">Atalhos não funcionam enquanto você digita nos campos de busca/filtros (use Esc para sair do campo).</div>
+
+    <h4>Rede inteira (dispositivos descobertos)</h4>
+    <div class="meta">Além dos hosts que aparecem nos scans, o painel pode mesclar um snapshot de descoberta da LAN (ping sweep): dispositivos sem scan entram no mapa com contorno tracejado e na tabela com o selo “sem scan”, e o detalhe do host mostra “descoberto, ainda sem scan”. Para regenerar o snapshot a partir do Arch:</div>
+    <pre>python3 spook-dashboard/atualizar_rede.py --enviar</pre>
+    <div class="meta">O arquivo network.json fica só no Umbrel (~/spook-dashboard/) e o dashboard apenas o lê — nada é escrito nos dados do SPOOK.</div>
+  </div>
+</div>
+
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state = {q:'', perfil:'', inv:'', host:'', sev:'TODAS', offset:0, limite:25, auto:true, count:60, total:0};
+const NL = String.fromCharCode(10);
+const state = {q:'', perfil:'', inv:'', host:'', sev:'TODAS', offset:0, limite:25, auto:true, count:60, total:0, sel:-1, histTipo:'barras'};
+let _ultResumo = null;
 async function api(p){ const r = await fetch(p); return r.json(); }
 const $ = id => document.getElementById(id);
+function corPara(nome){
+  let h = 0; const s = String(nome || '');
+  for(let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+  return `hsl(${h},65%,65%)`;
+}
+function relTime(s){
+  if(!s) return '—';
+  let d = null;
+  let m = String(s).match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4}) (\\d{2}):(\\d{2})$/);
+  if(m) d = new Date(+m[3], +m[2]-1, +m[1], +m[4], +m[5]);
+  else {
+    m = String(s).match(/^(\\d{2})\\/(\\d{2}) (\\d{2}):(\\d{2})$/);
+    if(!m) return s;
+    const agora = new Date();
+    d = new Date(agora.getFullYear(), +m[1]-1, +m[2], +m[3], +m[4]);
+    if(d > agora) d.setFullYear(d.getFullYear() - 1);
+  }
+  const seg = Math.max(0, (Date.now() - d.getTime()) / 1000);
+  if(seg < 60) return 'agora';
+  if(seg < 3600) return 'há ' + Math.floor(seg/60) + 'min';
+  if(seg < 86400) return 'há ' + Math.floor(seg/3600) + 'h';
+  return 'há ' + Math.floor(seg/86400) + 'd';
+}
+function pillPerfil(nome){
+  const cor = corPara(nome);
+  return `<span class="pill" style="--c:${cor};border-color:${cor};color:${cor}">${esc(nome)}</span>`;
+}
+function dotInv(nome){ return `<span class="dot" style="background:${corPara(nome)}"></span>`; }
 
 function renderChips(resumo){
   const cont = resumo.findings_por_sev || {};
@@ -741,24 +1034,80 @@ function renderFindings(resumo){
   const lista = state.sev === 'TODAS' ? _findingsAtual : _findingsAtual.filter(f => f.sev === state.sev);
   $('findings').innerHTML = lista.length
     ? '<table><tr><th>Sev.</th><th>Finding</th><th>Alvo</th><th>Detalhe</th></tr>' +
-      lista.map(f => `<tr${f.evidencia ? ` class="click" data-ev="${esc(f.evidencia)}"` : ''}><td class="sev-${esc(f.sev)}">${esc(f.sev)}</td><td>${esc(f.titulo)}</td><td>${esc(f.alvo)}</td><td>${esc(f.detalhe)}</td></tr>`).join('') + '</table>'
+      lista.map(f => `<tr${f.evidencia ? ` class="click" data-ev="${esc(f.evidencia)}"` : ''}><td><span class="pill sev-${esc(f.sev)}">${esc(f.sev)}</span></td><td>${esc(f.titulo)}</td><td>${esc(f.alvo)}</td><td>${esc(f.detalhe)}</td></tr>`).join('') + '</table>'
     : 'Nenhum finding para este filtro.';
+}
+const CORES_SEV = {'Crítico':'#FF3B3B','Alto':'#FF6B4A','Médio':'#FFC400','Baixo':'#5CE1E6','Info':'#7C8A99'};
+function renderDonut(resumo){
+  const cont = resumo.findings_por_sev || {};
+  const ordem = ['Crítico','Alto','Médio','Baixo','Info'];
+  const total = ordem.reduce((acc, s) => acc + (cont[s] || 0), 0);
+  const el = $('sevDonut');
+  if(!total){ el.innerHTML = '<div class="meta">sem findings</div>'; return; }
+  const circ = 2 * Math.PI * 44;
+  let acc = 0, segs = '';
+  ordem.forEach(sev => {
+    const n = cont[sev] || 0; if(!n) return;
+    const dash = circ * n / total;
+    segs += `<circle cx="60" cy="60" r="44" fill="none" stroke="${CORES_SEV[sev]}" stroke-width="15" stroke-dasharray="${dash.toFixed(1)} ${(circ-dash).toFixed(1)}" stroke-dashoffset="${(-acc).toFixed(1)}" transform="rotate(-90 60 60)"><title>${esc(sev)}: ${n}</title></circle>`;
+    acc += dash;
+  });
+  const legenda = ordem.filter(s => cont[s]).map(s => `<div><span class="dot" style="background:${CORES_SEV[s]}"></span>${esc(s)}: <b>${cont[s]}</b></div>`).join('');
+  el.innerHTML = `<svg viewBox="0 0 120 120" width="120" height="120"><circle cx="60" cy="60" r="44" fill="none" stroke="#1E2A35" stroke-width="15"/>${segs}<text x="60" y="66" text-anchor="middle" fill="#E7E3F5" font-size="20" font-weight="700">${total}</text></svg><div class="donut-leg">${legenda}</div>`;
 }
 function renderPerfis(resumo){
   const lista = resumo.perfis || [];
   if(!lista.length){ $('perfis').textContent = 'sem dados'; return; }
   const mx = Math.max(1, ...lista.map(p => p.total));
   $('perfis').innerHTML = lista.map(p =>
-    `<div class="barh-row"><span title="${esc(p.nome)}">${esc(p.nome)}</span><div class="barh-track"><div class="barh-fill" style="width:${Math.round(100*p.total/mx)}%"></div></div><b>${p.total}</b></div>`).join('');
+    `<div class="barh-row"><span title="${esc(p.nome)}">${esc(p.nome)}</span><div class="barh-track"><div class="barh-fill" style="width:${Math.round(100*p.total/mx)}%;background:${corPara(p.nome)}"></div></div><b>${p.total}</b></div>`).join('');
+}
+function renderServicos(resumo){
+  const lista = resumo.top_portas || [];
+  if(!lista.length){ $('servicos').textContent = 'sem dados'; return; }
+  const mx = Math.max(1, ...lista.map(p => p.total));
+  $('servicos').innerHTML = lista.map(p =>
+    `<div class="barh-row"><span title="${esc(p.servico)} · ${p.hosts} host(s)">${esc(p.servico)}</span><div class="barh-track"><div class="barh-fill" style="width:${Math.round(100*p.total/mx)}%;background:${corPara(p.servico)}"></div></div><b>${p.total}</b></div>`).join('');
+}
+function renderHist(resumo){
+  const hist = resumo.historico || [];
+  $('btnHistBarras').classList.toggle('active', state.histTipo === 'barras');
+  $('btnHistArea').classList.toggle('active', state.histTipo === 'area');
+  if(state.histTipo === 'barras' || !hist.length){
+    const max = Math.max(1, ...hist.map(h => h.total));
+    $('hist').innerHTML = `<div class="bars">${hist.map(h =>
+      `<div><div class="bar" style="height:${Math.round(100*h.total/max)}px" title="${esc(h.dia)}: ${h.total}"></div><div class="dia">${esc(h.dia.slice(5))}</div></div>`).join('')}</div>` || 'sem dados';
+    return;
+  }
+  const W = 900, H = 170, pad = 34;
+  const max = Math.max(1, ...hist.map(h => h.total));
+  const pts = hist.map((h, i) => {
+    const x = pad + (W - 2*pad) * (hist.length === 1 ? .5 : i/(hist.length-1));
+    const y = H - pad - (h.total/max) * (H - 2*pad - 14);
+    return [x, y, h];
+  });
+  const linha = pts.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+  const area = `${pad},${H-pad} ${linha} ${(W-pad).toFixed(1)},${H-pad}`;
+  const pontos = pts.map(p => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.5" fill="#00C853"><title>${esc(p[2].dia)}: ${p[2].total}</title></circle>`).join('');
+  $('hist').innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%">` +
+    `<polygon points="${area}" fill="#00C853" opacity="0.18"/>` +
+    `<polyline points="${linha}" fill="none" stroke="#00C853" stroke-width="2.5"/>${pontos}` +
+    `<text x="${pad}" y="${H-10}" fill="#7C8A99" font-size="11">${esc(hist[0].dia.slice(5))}</text>` +
+    `<text x="${W-pad}" y="${H-10}" fill="#7C8A99" font-size="11" text-anchor="end">${esc(hist[hist.length-1].dia.slice(5))}</text>` +
+    `<text x="${pad}" y="16" fill="#7C8A99" font-size="11">máx ${max}/dia</text></svg>`;
+}
+function toggleHist(){
+  state.histTipo = state.histTipo === 'barras' ? 'area' : 'barras';
+  if(_ultResumo) renderHist(_ultResumo);
 }
 async function loadReports(){
   const qs = new URLSearchParams({q:state.q, perfil:state.perfil, investigation:state.inv, host:state.host, limite:state.limite, offset:state.offset});
   const d = await api('/api/reports?' + qs);
   state.total = d.total || 0;
+  state.sel = -1;
   if(d.meta){
     const mantem = (id, valor, rotulo) => {
-      const el = $(id); const atual = el.value || valor;
-      const vals = [...new Set([atual, ...(valor ? [] : [])])];
+      const el = $(id); const atual = el.value;
       el.innerHTML = `<option value="">${rotulo}</option>` + (Array.isArray(valor) ? valor : []).map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
       if(atual && [...el.options].some(o => o.value === atual)) el.value = atual;
     };
@@ -768,7 +1117,7 @@ async function loadReports(){
   }
   const itens = d.itens || [];
   $('reportsBody').innerHTML = itens.length
-    ? itens.map(r => `<tr class="click" data-base="${esc(r.base)}"><td>${esc(r.data.slice(0,16))}</td><td>${esc(r.perfil)}</td><td>${esc(r.alvo)}</td><td>${esc(r.investigacao)}</td><td>${esc(r.host_exec)}</td><td>${r.portas_abertas}</td></tr>`).join('')
+    ? itens.map(r => `<tr class="click" data-base="${esc(r.base)}"><td><span title="${esc(r.data)}">${esc(relTime(r.data))}</span></td><td>${pillPerfil(r.perfil)}</td><td class="mono">${esc(r.alvo)}</td><td>${r.investigacao ? dotInv(r.investigacao) + esc(r.investigacao) : ''}</td><td>${esc(r.host_exec)}</td><td>${r.portas_abertas}</td></tr>`).join('')
     : '<tr><td colspan="6">Nenhum relatório para este filtro.</td></tr>';
   const ini = state.total ? state.offset + 1 : 0;
   const fim = state.offset + itens.length;
@@ -790,6 +1139,26 @@ function filtrarInv(nome){
   loadReports();
   $('reportsSec').scrollIntoView({behavior:'smooth'});
 }
+function reportRows(){ return [...$('reportsBody').querySelectorAll('tr[data-base]')]; }
+function clearSel(){
+  state.sel = -1;
+  reportRows().forEach(tr => tr.classList.remove('sel'));
+}
+function moveSel(delta){
+  const rows = reportRows();
+  if(!rows.length) return;
+  state.sel = state.sel < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, state.sel + delta));
+  rows.forEach((tr, i) => tr.classList.toggle('sel', i === state.sel));
+  rows[state.sel].scrollIntoView({block:'nearest'});
+}
+function openSelected(){
+  const rows = reportRows();
+  if(state.sel >= 0 && rows[state.sel]) openReport(rows[state.sel].dataset.base);
+}
+function gotoId(id){
+  const el = $(id);
+  if(el) el.scrollIntoView({behavior:'smooth', block:'start'});
+}
 async function openReport(base){
   const m = $('reportModal'); m.classList.remove('hidden');
   $('repTitulo').textContent = 'Carregando…'; $('repMeta').textContent = ''; $('repStruct').innerHTML = ''; $('repTexto').textContent = '';
@@ -799,17 +1168,19 @@ async function openReport(base){
     $('repTitulo').textContent = `${d.perfil || 'Relatório'}${d.alvo ? ' — ' + d.alvo : ''}`;
     $('repMeta').textContent = [`Data: ${d.data}`, `Host de execução: ${d.host_exec}`,
       d.investigacao ? `Investigação: ${d.investigacao}` : '',
-      d.comando ? `Comando: ${d.comando}` : '', `Arquivo: ${d.base}.txt`].filter(Boolean).join('\\n');
+      d.comando ? `Comando: ${d.comando}` : '', `Arquivo: ${d.base}.txt`].filter(Boolean).join(NL);
     if(d.estruturado && Array.isArray(d.estruturado.findings) && d.estruturado.findings.length){
       const linhas = d.estruturado.findings.slice(0,60).map(f =>
         f.type === 'port' ? `${f.host || ''}:${f.porta}/${f.proto} ${f.servico || ''} ${f.versao || ''}`.trim() :
         f.type === 'host_up' ? `host up: ${f.host || ''}` : (f.linha || f.type || '')).filter(Boolean);
-      if(linhas.length) $('repStruct').innerHTML = `<h4>Findings estruturados (${d.estruturado.findings.length})</h4><pre>${esc(linhas.join('\\n'))}</pre>`;
+      if(linhas.length) $('repStruct').innerHTML = `<h4>Findings estruturados (${d.estruturado.findings.length})</h4><pre>${esc(linhas.join(NL))}</pre>`;
     }
     $('repTexto').textContent = d.texto || '(vazio)';
   }catch(e){ $('repTitulo').textContent = 'Erro'; $('repTexto').textContent = String(e); }
 }
 function closeReport(){ $('reportModal').classList.add('hidden'); }
+function openHelp(){ $('helpModal').classList.remove('hidden'); }
+function closeHelp(){ $('helpModal').classList.add('hidden'); }
 async function openHost(ip){
   const p = $('hostPanel'); p.classList.remove('hidden');
   $('hostTitulo').textContent = 'Carregando ' + ip + '…'; $('hostMeta').textContent=''; $('hostPortas').innerHTML=''; $('hostRecentes').innerHTML='';
@@ -817,13 +1188,15 @@ async function openHost(ip){
     const d = await api('/api/host?ip=' + encodeURIComponent(ip));
     if(d.erro){ $('hostTitulo').textContent = 'Erro'; $('hostMeta').textContent = d.erro; return; }
     $('hostTitulo').textContent = `${d.nome ? d.nome + ' · ' : ''}${d.ip} (${d.tipo})`;
-    $('hostMeta').textContent = `Primeiro scan: ${d.primeiro || '—'} · Último scan: ${d.ultimo || '—'} · Scans envolvendo: ${d.scans}`;
+    $('hostMeta').textContent = (d.sem_scan
+      ? 'Descoberto na LAN, ainda sem scan. Rode um scan (ex.: LIVE HOST) para popular portas e histórico.'
+      : `Primeiro scan: ${d.primeiro || '—'} · Último scan: ${d.ultimo || '—'} · Scans envolvendo: ${d.scans}`);
     $('hostPortas').innerHTML = d.portas.length
       ? '<table><tr><th>Porta</th><th>Serviço</th><th>Versão</th><th>Desde</th></tr>' +
-        d.portas.map(x => `<tr${x.base ? ` class="click" data-base="${esc(x.base)}"` : ''}><td>${x.porta}/${esc(x.proto)}</td><td>${esc(x.servico)}</td><td>${esc(x.versao)}</td><td>${esc(x.desde || '')}</td></tr>`).join('') + '</table>'
+        d.portas.map(x => `<tr${x.base ? ` class="click" data-base="${esc(x.base)}"` : ''}><td class="mono">${x.porta}/${esc(x.proto)}</td><td>${esc(x.servico)}</td><td>${esc(x.versao)}</td><td>${esc(x.desde || '')}</td></tr>`).join('') + '</table>'
       : '<div class="meta">Nenhuma porta aberta registrada.</div>';
     $('hostRecentes').innerHTML = d.recentes.length
-      ? d.recentes.map(r => `<tr class="click" data-base="${esc(r.base)}"><td>${esc(r.data.slice(0,16))}</td><td>${esc(r.perfil)}</td><td>${esc(r.alvo)}</td><td>${r.portas_abertas}</td></tr>`).join('')
+      ? d.recentes.map(r => `<tr class="click" data-base="${esc(r.base)}"><td><span title="${esc(r.data)}">${esc(relTime(r.data))}</span></td><td>${pillPerfil(r.perfil)}</td><td class="mono">${esc(r.alvo)}</td><td>${r.portas_abertas}</td></tr>`).join('')
       : '<tr><td colspan="4">sem relatórios</td></tr>';
     p.scrollIntoView({behavior:'smooth', block:'nearest'});
   }catch(e){ $('hostTitulo').textContent = 'Erro'; $('hostMeta').textContent = String(e); }
@@ -832,32 +1205,43 @@ function closeHost(){ $('hostPanel').classList.add('hidden'); }
 
 async function renderDash() {
   const [resumo, st] = await Promise.all([api('/api/summary'), api('/api/status')]);
+  _ultResumo = resumo;
   $('agora').textContent = st.agora;
   const t = resumo.totais;
   $('cards').innerHTML =
-    [['Relatórios', t.relatorios], ['Hosts vistos', t.hosts],
+    [['Relatórios', t.relatorios], ['Dispositivos', t.hosts],
      ['Portas abertas', t.portas_abertas], ['Findings', t.findings],
      ['Investigações', t.investigacoes ?? (resumo.investigacoes || []).length],
      ['Último scan', t.ultimo_scan || '—']]
     .map(([k,v]) => `<div class="card"><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join('');
+  if(resumo.rede) $('redeInfo').textContent = resumo.rede.total
+    ? `${resumo.rede.total} dispositivo(s) no snapshot da LAN (gerado em ${resumo.rede.gerado_em || '—'}) · ${t.hosts_sem_scan || 0} sem scan ainda · tracejado = só descoberto`
+    : 'Snapshot de descoberta LAN não carregado (spook-dashboard/network.json) — rode atualizar_rede.py no Arch.';
   const hosts = resumo.hosts;
   const gw = hosts.some(h => h.ip === '192.0.2.1') ? '192.0.2.1' : (hosts[0]?.ip || '—');
   const outros = hosts.filter(h => h.ip !== gw);
-  const W = 900, H = 340, cx = W/2;
+  const W = 900, cx = W/2;
+  const cols = Math.min(5, Math.max(1, outros.length));
+  const rowsN = outros.length ? Math.ceil(outros.length / cols) : 1;
+  const H = 190 + rowsN * 100;
+  const CORES_TIPO = {gateway:'#FFC400', server:'#5CE1E6', notebook:'#B388FF', phone:'#00C853', printer:'#FF6B9D', host:'#90A4AE'};
   let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%">`;
   svg += `<circle cx="${cx}" cy="42" r="22" fill="#10161D" stroke="#5CE1E6"/><text x="${cx}" y="38" fill="#5CE1E6" font-size="11" text-anchor="middle">Internet</text>`;
   svg += `<line x1="${cx}" y1="64" x2="${cx}" y2="110" stroke="#00C853" stroke-width="2"/>`;
-  svg += `<circle cx="${cx}" cy="132" r="24" fill="#0B1016" stroke="#00C853" stroke-width="2"/><text x="${cx}" y="128" fill="#00C853" font-size="11" text-anchor="middle">${esc(gw)}</text><text x="${cx}" y="143" fill="#7C8A99" font-size="9" text-anchor="middle">Gateway</text>`;
+  svg += `<circle cx="${cx}" cy="132" r="24" fill="#0B1016" stroke="#FFC400" stroke-width="2"/><text x="${cx}" y="128" fill="#00C853" font-size="11" text-anchor="middle">${esc(gw)}</text><text x="${cx}" y="143" fill="#7C8A99" font-size="9" text-anchor="middle">Gateway</text>`;
   outros.forEach((h,i) => {
-    const x = 70 + (W-140) * (outros.length === 1 ? .5 : i/(outros.length-1));
-    const y = 250;
-    svg += `<line x1="${cx}" y1="156" x2="${x}" y2="${y-18}" stroke="#12664A" stroke-width="2"/>`;
-    const ICONS = {gateway:'🌐', server:'🖥️', notebook:'💻', phone:'📱', printer:'🖨️', host:'📟'};
+    const col = i % cols, row = Math.floor(i / cols);
+    const naLinha = Math.min(cols, outros.length - row * cols);
+    const x = naLinha === 1 ? 450 : 90 + (W - 180) * (col / (naLinha - 1));
+    const y = 240 + row * 100;
+    const cor = CORES_TIPO[h.tipo] || CORES_TIPO.host;
     const svcs = h.portas.slice(0,3).map(p => p.porta+'/'+p.servico).join(' ');
-    const sub = h.nome ? h.ip + ' ' + svcs : svcs;
+    const sub = h.sem_scan ? (h.nome ? h.ip + ' · sem scan' : 'sem scan') : (h.nome ? h.ip + ' ' + svcs : svcs);
+    svg += `<line x1="${cx}" y1="156" x2="${x}" y2="${y-18}" stroke="${cor}" stroke-width="2" opacity="0.55"/>`;
+    const ICONS = {gateway:'🌐', server:'🖥️', notebook:'💻', phone:'📱', printer:'🖨️', host:'📟'};
     svg += `<g class="hostnode" data-ip="${esc(h.ip)}">`;
     svg += `<text x="${x}" y="${y-26}" font-size="16" text-anchor="middle">${ICONS[h.tipo] || '📟'}</text>`;
-    svg += `<circle cx="${x}" cy="${y}" r="18" fill="#0B1016" stroke="#5CE1E6"/>`;
+    svg += `<circle cx="${x}" cy="${y}" r="18" fill="#0B1016" stroke="${cor}" stroke-width="2"${h.sem_scan ? ' stroke-dasharray="4 3"' : ''}/>`;
     svg += `<text x="${x}" y="${y+4}" fill="#E7E3F5" font-size="10" text-anchor="middle">${esc(h.nome || h.ip)}</text>`;
     svg += `<text x="${x}" y="${y+34}" fill="#7C8A99" font-size="9" text-anchor="middle">${esc(sub)}</text></g>`;
   });
@@ -865,15 +1249,15 @@ async function renderDash() {
   $('mapa').innerHTML = svg;
   renderChips(resumo);
   renderFindings(resumo);
+  renderDonut(resumo);
   $('invest').innerHTML = resumo.investigacoes?.length
-    ? resumo.investigacoes.map(i => `<div class="invrow" data-inv="${esc(i.nome)}"><b>${esc(i.nome)}</b> — ${i.total} scan(s) · ${esc(i.perfis.join(', '))} · último ${esc(i.ultimo)}</div>`).join('')
+    ? resumo.investigacoes.map(i => `<div class="invrow" data-inv="${esc(i.nome)}">${dotInv(i.nome)}<b>${esc(i.nome)}</b> — ${i.total} scan(s) · ${esc(i.perfis.join(', '))} · último ${esc(i.ultimo)}</div>`).join('')
     : 'Nenhuma investigação ainda — use o campo Investigation na aba Scans.';
   renderPerfis(resumo);
-  const max = Math.max(1, ...resumo.historico.map(h => h.total));
-  $('hist').innerHTML = resumo.historico.map(h =>
-    `<div><div class="bar" style="height:${Math.round(100*h.total/max)}px" title="${esc(h.dia)}: ${h.total}"></div><div class="dia">${esc(h.dia.slice(5))}</div></div>`).join('') || 'sem dados';
+  renderServicos(resumo);
+  renderHist(resumo);
   $('hosts').innerHTML = '<table><tr><th>IP</th><th>Último scan</th><th>Scans</th><th>Portas abertas</th></tr>' +
-    hosts.map(h => `<tr class="click" data-ip="${esc(h.ip)}"><td>${esc(h.ip)}${h.nome ? ' (' + esc(h.nome) + ')' : ''}</td><td>${esc(h.ultimo)}</td><td>${h.scans || 0}</td><td>${h.portas.map(p => p.porta + '/' + p.proto + ' ' + esc(p.servico)).join(' · ')}</td></tr>`).join('') + '</table>';
+    hosts.map(h => `<tr class="click" data-ip="${esc(h.ip)}"><td class="mono">${esc(h.ip)}${h.nome ? ` <span class="nomehost">(${esc(h.nome)})</span>` : ''}${h.sem_scan ? ' <span class="pill pill-gray">sem scan</span>' : ''}</td><td><span title="${esc(h.ultimo)}">${esc(relTime(h.ultimo))}</span></td><td>${h.scans || 0}</td><td>${h.portas.map(p => p.porta + '/' + p.proto + ' ' + esc(p.servico)).join(' · ')}</td></tr>`).join('') + '</table>';
   const linha = (k,v,ok) => `<div>${esc(k)}: <span class="${ok?'ok':'off'}">${esc(v)}</span></div>`;
   const upH = Math.floor((st.uptime_s || 0) / 3600), upM = Math.floor(((st.uptime_s || 0) % 3600) / 60);
   $('status').innerHTML =
@@ -893,9 +1277,12 @@ $('fInv').addEventListener('change', e => { state.inv = e.target.value; state.of
 $('btnRefresh').onclick = () => { state.count = 60; renderDash(); loadReports(); };
 $('btnPrev').onclick = () => paginaReports(-1);
 $('btnNext').onclick = () => paginaReports(1);
+$('btnHelp').onclick = () => openHelp();
+$('btnHistBarras').onclick = () => { state.histTipo = 'barras'; if(_ultResumo) renderHist(_ultResumo); };
+$('btnHistArea').onclick = () => { state.histTipo = 'area'; if(_ultResumo) renderHist(_ultResumo); };
 $('btnAuto').onclick = () => {
   state.auto = !state.auto; state.count = 60;
-  $('btnAuto').textContent = state.auto ? 'Auto: ligado' : 'Auto: desligado';
+  $('btnAuto').textContent = state.auto ? 'Auto: ligado (a)' : 'Auto: desligado (a)';
   $('attIn').textContent = state.auto ? 'att em 60s' : 'auto desligado';
 };
 $('reportsBody').addEventListener('click', e => { const tr = e.target.closest('tr[data-base]'); if(tr) openReport(tr.dataset.base); });
@@ -906,7 +1293,37 @@ $('invest').addEventListener('click', e => { const d = e.target.closest('[data-i
 $('hostRecentes').addEventListener('click', e => { const tr = e.target.closest('tr[data-base]'); if(tr) openReport(tr.dataset.base); });
 $('hostPortas').addEventListener('click', e => { const tr = e.target.closest('tr[data-base]'); if(tr) openReport(tr.dataset.base); });
 $('reportModal').addEventListener('click', e => { if(e.target === $('reportModal')) closeReport(); });
-document.addEventListener('keydown', e => { if(e.key === 'Escape') closeReport(); });
+$('helpModal').addEventListener('click', e => { if(e.target === $('helpModal')) closeHelp(); });
+
+document.addEventListener('keydown', e => {
+  if(e.key === 'Escape'){
+    closeReport(); closeHelp(); closeHost(); clearSel();
+    if(document.activeElement) document.activeElement.blur();
+    return;
+  }
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if(['input','select','textarea'].includes(tag)) return;
+  if(!$('reportModal').classList.contains('hidden') || !$('helpModal').classList.contains('hidden')) return;
+  switch(e.key){
+    case '/': e.preventDefault(); $('fQ').focus(); $('fQ').select(); break;
+    case '?': openHelp(); break;
+    case 'r': case 'R': state.count = 60; renderDash(); loadReports(); break;
+    case 'a': case 'A': $('btnAuto').click(); break;
+    case 't': case 'T': toggleHist(); break;
+    case 'j': case 'J': moveSel(1); break;
+    case 'k': case 'K': moveSel(-1); break;
+    case 'Enter': case 'o': case 'O': openSelected(); break;
+    case 'n': case 'N': paginaReports(1); break;
+    case 'p': case 'P': paginaReports(-1); break;
+    case '1': gotoId('findingsWrap'); break;
+    case '2': gotoId('reportsSec'); break;
+    case '3': gotoId('invest'); break;
+    case '4': gotoId('histBox'); break;
+    case '5': gotoId('hosts'); break;
+    case '6': gotoId('status'); break;
+    case '0': window.scrollTo({top:0, behavior:'smooth'}); break;
+  }
+});
 setInterval(() => {
   if(!state.auto) return;
   state.count--;
@@ -1010,13 +1427,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._csv(_csv_texto(linhas), "spook-relatorios.csv")
                 elif tipo == "hosts":
                     linhas = [["ip", "nome", "tipo", "primeiro", "ultimo", "scans",
-                               "portas_abertas"]]
+                               "portas_abertas", "status"]]
                     for h in agg_e["hosts"]:
                         linhas.append([h["ip"], h.get("nome", ""), h.get("tipo", ""),
                                        h.get("primeiro", ""), h.get("ultimo", ""),
                                        h.get("scans", 0),
                                        "; ".join("%d/%s %s" % (p["porta"], p["proto"],
-                                                              p["servico"]) for p in h["portas"])])
+                                                              p["servico"]) for p in h["portas"]),
+                                       "sem scan" if h.get("sem_scan") else "com scan"])
                     self._csv(_csv_texto(linhas), "spook-hosts.csv")
                 else:
                     self._json({"erro": "tipo invalido (use findings|reports|hosts)"}, 400)
