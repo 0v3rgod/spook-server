@@ -1502,7 +1502,6 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_summary = None
         self._radar_hist_data = []
         self._radar_report_bases = []
-        self._radar_bar_seq = 0
         self._radar_count = 60
         self._radar_wins = []
         self._radar_pins = self._radar_carregar_pins()
@@ -2340,21 +2339,22 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         for item in itens:
             nome = str(item.get(chave, "?"))
             total = int(item.get("total", 0))
-            self._radar_bar_seq += 1
-            cls = f"radarbar{self._radar_bar_seq}"
-            linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             l1 = Gtk.Label(label=nome, xalign=0)
-            l1.set_size_request(180, -1)
+            l1.set_hexpand(True)
             l1.set_ellipsize(Pango.EllipsizeMode.END)
+            l1.set_tooltip_text(nome)
+            l2 = Gtk.Label(label=str(total))
+            topo.append(l1)
+            topo.append(l2)
             barra = Gtk.DrawingArea()
-            barra.set_content_height(10)
+            barra.set_content_height(8)
             barra.set_hexpand(True)
             barra.set_draw_func(self._radar_desenhar_barra, (total / mx, self._radar_cor_hex(nome)))
-            l2 = Gtk.Label(label=str(total))
-            linha.append(l1)
-            linha.append(barra)
-            linha.append(l2)
-            destino.append(linha)
+            caixa.append(topo)
+            caixa.append(barra)
+            destino.append(caixa)
 
     def _radar_reconstruir_hosts(self, resumo):
         u = self._radar_u
