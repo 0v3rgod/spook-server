@@ -1,0 +1,296 @@
+{
+ "live_host": {
+  "nome": "LIVE HOST",
+  "template": "nmap -sn",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "network_scanner": {
+  "nome": "NETWORK SCANNER",
+  "template": "nmap -sn",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "common_ports": {
+  "nome": "COMMON PORTS",
+  "template": "nmap -sT --top-ports 100",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "fast_nmap_gateway": {
+  "nome": "FAST NMAP GATEWAY",
+  "template": "nmap -sT --top-ports 100",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "speed_test": {
+  "nome": "SPEED TEST",
+  "template": "curl -s -o /dev/null -w 'bytes=%{size_download} tempo=%{time_total}s velocidade=%{speed_download} B/s http=%{http_code}' 'https://speed.cloudflare.com/__down?bytes=10000000'",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "services": {
+  "nome": "SERVICES",
+  "template": "nmap -sT -sV",
+  "timeout": 180,
+  "precisa_portas": true,
+  "precisa_alvo": true
+ },
+ "full_ports": {
+  "nome": "FULL PORTS",
+  "template": "nmap -p- --min-rate 3000",
+  "timeout": 300,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "os_detection": {
+  "nome": "OS DETECTION",
+  "template": "nmap -sT -sV --osscan-limit",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "complete_scan": {
+  "nome": "COMPLETE SCAN",
+  "template": "nmap -sC -sV",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "vuln_scan": {
+  "nome": "VULN SCAN",
+  "template": "nmap --script vuln",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "vuln_targeted": {
+  "nome": "VULN TARGETED",
+  "template": "nmap -sV --script vuln -p80,443,445,3389",
+  "timeout": 240,
+  "precisa_portas": true,
+  "precisa_alvo": true
+ },
+ "banner_grab": {
+  "nome": "BANNER GRAB",
+  "template": "for p in {portas}; do echo \"=== porta $p ===\"; timeout 6 nc -nv {alvo} $p </dev/null; done",
+  "timeout": 180,
+  "precisa_portas": true,
+  "precisa_alvo": true
+ },
+ "aggressive_scan": {
+  "nome": "AGGRESSIVE SCAN",
+  "template": "nmap -A --top-ports 100",
+  "timeout": 300,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "service_scan": {
+  "nome": "SERVICE SCAN",
+  "template": "nmap -sT -sV --top-ports 100",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "http_headers": {
+  "nome": "HTTP HEADERS",
+  "template": "curl -I -L --max-redirs 3 --connect-timeout 10 --max-time 20",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "http_response": {
+  "nome": "HTTP RESPONSE",
+  "template": "curl -L --max-redirs 3 --connect-timeout 10 --max-time 20 --range 0-204799",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "gobuster_dirs": {
+  "nome": "GOBUSTER DIRS",
+  "template": "gobuster dir -u {alvo} -w $HOME/wordlists/common.txt --no-error -b 403,404 -t 20 --timeout 5s",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "nikto": {
+  "nome": "NIKTO",
+  "template": "nikto -host",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "tls_audit": {
+  "nome": "TLS AUDIT",
+  "template": "nmap --script ssl-enum-ciphers,ssl-cert -p443",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "dns_records": {
+  "nome": "DNS RECORDS",
+  "template": "nslookup",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "dns_any": {
+  "nome": "DNS ANY",
+  "template": "dig @{alvo} {extra} ANY",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "subdomains": {
+  "nome": "SUBDOMAINS",
+  "template": "gobuster dns -d {alvo} -w $HOME/wordlists/subdomains-top1million-5000.txt --no-error -t 50 --resolver 192.0.2.1:53",
+  "timeout": 240,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "smb_enum": {
+  "nome": "SMB ENUM",
+  "template": "nmap --script smb-enum-shares,smb-enum-users -p445",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "ftp_anon": {
+  "nome": "FTP ANON",
+  "template": "nmap --script ftp-anon -p21",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "ssh_audit": {
+  "nome": "SSH AUDIT",
+  "template": "nmap --script ssh2-enum-algos,ssh-auth-methods -p22",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "ssl_tls_info": {
+  "nome": "SSL/TLS INFO",
+  "template": "openssl s_client -connect",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "whois": {
+  "nome": "WHOIS",
+  "template": "whois",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "public_ip": {
+  "nome": "PUBLIC IP",
+  "template": "curl -fsS --max-time 10 https://ifconfig.me/ip",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "my_network": {
+  "nome": "MY NETWORK",
+  "template": "termux-wifi-connectioninfo; echo; hostname",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "local_enum": {
+  "nome": "LOCAL ENUM",
+  "template": "whoami; id; uname -a; echo; getprop ro.build.version.release; getprop ro.product.model; echo; ps aux; echo; termux-battery-status",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "suid_find": {
+  "nome": "SUID FIND",
+  "template": "find \"$PREFIX\" \"$HOME\" -xdev -perm -4000 -type f -print 2>/dev/null",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "capabilities": {
+  "nome": "CAPABILITIES",
+  "template": "getcap -r \"$PREFIX\" \"$HOME\" 2>/dev/null",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "termux_services": {
+  "nome": "TERMUX SERVICES",
+  "template": "ls -la \"$PREFIX/var/service\" 2>/dev/null; echo; sv status \"$PREFIX/var/service\"/* 2>/dev/null",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "wifi_info": {
+  "nome": "WIFI INFO",
+  "template": "termux-wifi-connectioninfo",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "tcp_connect_test": {
+  "nome": "TCP CONNECT TEST",
+  "template": "nc -vz -w 5 {alvo} {portas}",
+  "timeout": 180,
+  "precisa_portas": true,
+  "precisa_alvo": true
+ },
+ "log_analyzer": {
+  "nome": "LOG ANALYZER",
+  "template": "logcat -d -v threadtime | tail -n 200",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "device_health": {
+  "nome": "DEVICE HEALTH",
+  "template": "termux-battery-status; echo; df -h $HOME $PREFIX 2>/dev/null | head -5; grep MemAvailable /proc/meminfo; uptime",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": false
+ },
+ "hash_id": {
+  "nome": "HASH ID",
+  "template": "hashid",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "john": {
+  "nome": "JOHN",
+  "template": "john --wordlist=$HOME/wordlists/rockyou.txt --format=Raw-MD5 {alvo}",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "john_show": {
+  "nome": "JOHN SHOW",
+  "template": "john --show --format=Raw-MD5 {alvo}",
+  "timeout": 30,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "hashcat_md5": {
+  "nome": "HASHCAT MD5",
+  "template": "hashcat -m 0 {alvo} $HOME/wordlists/rockyou.txt",
+  "timeout": 180,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ },
+ "auto_pentest": {
+  "nome": "AUTO PENTEST",
+  "template": "recon.sh",
+  "timeout": 300,
+  "precisa_portas": false,
+  "precisa_alvo": true
+ }
+}

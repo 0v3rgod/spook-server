@@ -48,7 +48,13 @@ PERFIS = [
     ("LOG ANALYZER", "LOCAL", "Últimas linhas de log Android visíveis ao Termux.", "Last Android log lines visible to Termux.", "logcat -d -v threadtime | tail -n 200", ', precisaAlvo = false', '"journalctl --no-pager -n 200"', True),
     ("DEVICE HEALTH", "LOCAL", "Bateria, armazenamento, memória e uptime do celular.", "Phone battery, storage, memory and uptime.", "termux-battery-status; echo; df -h $HOME $PREFIX 2>/dev/null | head -5; grep MemAvailable /proc/meminfo; uptime", ', precisaAlvo = false', '"uptime; free -h; df -h / | head -5"', True),
     ("HASH ID", "CRACK", "Identifica o tipo do hash.", "Identifies the hash type.", "hashid", ', rotuloAlvo = "Hash", exemploAlvo = "e.g.: 5f4dcc3b5aa765d61d8327deb882cf99", ferramenta = "hashid"', None, False),
+    ("JOHN", "CRACK", "Quebra MD5 via dicionário (rockyou completo no Poco).", "Cracks MD5 with a dictionary (full rockyou on the Poco).", "john --wordlist=$HOME/wordlists/rockyou.txt --format=Raw-MD5 {alvo}", ', rotuloAlvo = "MD5 hash", exemploAlvo = "e.g.: 5f4dcc3b5aa765d61d8327deb882cf99", ferramenta = "john (wrapper MD5 no Termux)"', None, False),
+    ("JOHN SHOW", "CRACK", "Mostra senhas já quebradas no pot do john.", "Shows passwords already cracked in the john pot.", "john --show --format=Raw-MD5 {alvo}", ', rotuloAlvo = "MD5 hash", exemploAlvo = "e.g.: 5f4dcc3b5aa765d61d8327deb882cf99", ferramenta = "john (wrapper MD5 no Termux)"', None, False),
+    ("HASHCAT MD5", "CRACK", "Quebra MD5 via dicionário (rockyou completo no Poco).", "Cracks MD5 with a dictionary (full rockyou on the Poco).", "hashcat -m 0 {alvo} $HOME/wordlists/rockyou.txt", ', rotuloAlvo = "MD5 hash", exemploAlvo = "e.g.: 5f4dcc3b5aa765d61d8327deb882cf99", ferramenta = "hashcat (wrapper MD5 no Termux)"', None, False),
     ("AUTO PENTEST", "AUTO", "recon.sh: descoberta → portas → serviços → HTTP → enum. Relatório no File Browser.", "recon.sh: discover → ports → services → HTTP → enum. Report to File Browser.", "recon.sh", "", '"recon.sh {alvo}"', True),
+    ("WORKFLOW QUICK", "AUTO", "Cadeia rápida do agente: LIVE HOST → COMMON PORTS.", "Quick agent chain: LIVE HOST → COMMON PORTS.", "spook-workflow quick", "", None, False),
+    ("WORKFLOW STANDARD", "AUTO", "Cadeia padrão do agente: LIVE HOST → COMMON PORTS → SERVICE SCAN → OS DETECTION.", "Standard agent chain: LIVE HOST → COMMON PORTS → SERVICE SCAN → OS DETECTION.", "spook-workflow standard", "", None, False),
+    ("WORKFLOW DEEP", "AUTO", "Cadeia profunda do agente: LIVE HOST → FULL PORTS → COMPLETE SCAN → VULN TARGETED → AGGRESSIVE → SSH/TLS/SMB/FTP.", "Deep agent chain: LIVE HOST → FULL PORTS → COMPLETE SCAN → VULN TARGETED → AGGRESSIVE → SSH/TLS/SMB/FTP.", "spook-workflow deep", "", None, False),
 ]
 
 SECOES = ["NETWORK", "WEB", "ENUM", "LOCAL", "CRACK", "AUTO"]
@@ -94,31 +100,38 @@ TEMPO_ESTIMADO = {
     "MY NETWORK": "~5 s", "LOCAL ENUM": "~10 s", "SUID FIND": "~30 s",
     "CAPABILITIES": "~30 s", "TERMUX SERVICES": "~5 s", "WIFI INFO": "~5 s",
     "TCP CONNECT TEST": "~10 s", "LOG ANALYZER": "~10 s", "HASH ID": "~5 s",
-    "JOHN": "~2 min", "JOHN SHOW": "~5 s", "HASHCAT MD5": "~2 min",
-    "AUTO PENTEST": "~3 min", "AGGRESSIVE SCAN": "~3 min", "SERVICE SCAN": "~2 min",
+    "JOHN": "~1 min", "JOHN SHOW": "~5 s", "HASHCAT MD5": "~1 min",
+    "AUTO PENTEST": "~3 min", "WORKFLOW QUICK": "~2 min", "WORKFLOW STANDARD": "~3 min",
+    "WORKFLOW DEEP": "~10 min", "AGGRESSIVE SCAN": "~3 min", "SERVICE SCAN": "~2 min",
     "SSH AUDIT": "~30 s", "TLS AUDIT": "~1 min", "PUBLIC IP": "~10 s", "SPEED TEST": "~30 s",
     "DEVICE HEALTH": "~10 s",
 }
 FERRAMENTAS_OVERRIDE = {
     "JOHN": "john (wrapper MD5 no Termux)", "JOHN SHOW": "john (wrapper MD5 no Termux)",
     "HASHCAT MD5": "hashcat (wrapper MD5 no Termux)", "NIKTO": "nikto (wrapper no Termux)",
-    "AUTO PENTEST": "recon.sh", "LOCAL ENUM": "whoami/id/uname/ps/termux-battery-status",
+    "AUTO PENTEST": "recon.sh", "WORKFLOW QUICK": "spook-workflow (cadeia no agente Termux)",
+    "WORKFLOW STANDARD": "spook-workflow (cadeia no agente Termux)",
+    "WORKFLOW DEEP": "spook-workflow (cadeia no agente Termux)",
+    "LOCAL ENUM": "whoami/id/uname/ps/termux-battery-status",
 }
 LIMITACOES_OVERRIDE = {
     "WHATWEB": "Ruby 4.0 no Termux: libs via RUBYLIB+shim Gem; gems.rb do WhatWeb corrigido.",
     "TRACEROUTE": "Usa ICMP (-I); traceroute UDP padrao nao responde no Android sem root.",
     "OS DETECTION": "Sem root: fingerprint limitado, SO frequentemente generico.",
     "SUBDOMAINS": "Resolver fixo 192.0.2.1 (DNS [::1] do Termux falha).",
-    "JOHN": "Wrapper Python MD5/SHA1 via dicionario; wordlist do Poco e pequena (56 palavras).",
-    "JOHN SHOW": "Depende do JOHN (mesma limitacao); le o pot ~/.john/john.pot.",
-    "HASHCAT MD5": "Wrapper Python MD5-only (so -m 0); wordlist local pequena.",
+    "JOHN": "Wrapper Python MD5/SHA1 via dicionario; rockyou completo no Poco (14,3M senhas).",
+    "JOHN SHOW": "Depende do JOHN; le o pot ~/.john/john.pot.",
+    "HASHCAT MD5": "Wrapper Python MD5-only (so -m 0); rockyou completo no Poco.",
+    "WORKFLOW QUICK": "Cadeia executada pelo job manager do agente (/run); requer agente atualizado.",
+    "WORKFLOW STANDARD": "Cadeia executada pelo job manager do agente (/run); requer agente atualizado.",
+    "WORKFLOW DEEP": "Cadeia executada pelo job manager do agente (/run); longa, cancelavel pelo app.",
     "SUID FIND": "Pode retornar vazio no Termux (sem binarios SUID acessiveis).",
     "CAPABILITIES": "Pode retornar vazio sem privilegios no Termux.",
     "MY NETWORK": "SSID/BSSID podem vir ocultos por restricao do Android.",
     "WIFI INFO": "SSID/BSSID podem vir ocultos por restricao do Android.",
     "NIKTO": "Wrapper ~/bin/nikto encaminha args ao nikto.pl; TLS nao disponivel (so HTTP).",
 }
-IMPACTO_ALTO = {"FULL PORTS", "VULN SCAN", "VULN TARGETED", "AUTO PENTEST", "JOHN", "HASHCAT MD5", "AGGRESSIVE SCAN", "SERVICE SCAN"}
+IMPACTO_ALTO = {"FULL PORTS", "VULN SCAN", "VULN TARGETED", "AUTO PENTEST", "JOHN", "HASHCAT MD5", "AGGRESSIVE SCAN", "SERVICE SCAN", "WORKFLOW STANDARD", "WORKFLOW DEEP"}
 
 
 def meta(p):

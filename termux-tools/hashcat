@@ -1,10 +1,17 @@
 #!/data/data/com.termux/files/usr/bin/python
 # hashcat (wrapper Termux): subconjunto -m 0 (MD5) via dicionario; potfile padrao ~/.hashcat.pot
+# Uso:
+#   hashcat -m 0 <hashfile> <wordlist>
+#   hashcat -m 0 <hashliteral MD5> [wordlist]   (sem wordlist: rockyou padrao)
 import hashlib, os, sys
+
+def out(txt):
+    sys.stdout.buffer.write(txt.encode("utf-8", "replace") + b"\n")
+    sys.stdout.buffer.flush()
+
 args = sys.argv[1:]
 modo = None; pot = None; posi = []
 i = 0
-enquanto = True
 while i < len(args):
     a = args[i]
     if a == "-m" and i + 1 < len(args): i += 1; modo = args[i]
@@ -14,31 +21,54 @@ while i < len(args):
     else: posi.append(a)
     i += 1
 if modo not in (None, "0"):
-    print("hashcat(wrapper): modo nao suportado: %s (so -m 0 MD5)" % modo); sys.exit(2)
-if len(posi) < 2:
-    print("uso: hashcat -m 0 <hashfile> <wordlist>"); sys.exit(2)
+    out("hashcat(wrapper): modo nao suportado: %s (so -m 0 MD5)" % modo); sys.exit(2)
+if not posi:
+    out("uso: hashcat -m 0 <hashfile|hash> [wordlist]"); sys.exit(2)
+
 home = os.path.expanduser("~")
 pot = pot or os.path.join(home, ".hashcat.pot")
+
+def eh_md5(txt):
+    return len(txt) == 32 and all(c in "0123456789abcdef" for c in txt.lower())
+
 hashes = []
-for linha in open(posi[0], encoding="utf-8", errors="ignore"):
-    h = linha.strip().split(":")[0].strip().lower()
-    if h and all(c in "0123456789abcdef" for c in h): hashes.append(h)
+alvo = posi[0]
+if os.path.exists(alvo):
+    for linha in open(alvo, encoding="utf-8", errors="ignore"):
+        h = linha.strip().split(":")[0].strip().lower()
+        if h and eh_md5(h): hashes.append(h)
+elif eh_md5(alvo.strip()):
+    hashes = [alvo.strip().lower()]
+else:
+    out("hashcat(wrapper): alvo nao e arquivo nem MD5 literal: %s" % alvo); sys.exit(2)
+
+wordlist = posi[1] if len(posi) > 1 else ""
+if not wordlist:
+    padrao = os.path.join(home, "wordlists", "rockyou.txt")
+    if os.path.exists(padrao): wordlist = padrao
+if not wordlist or not os.path.exists(wordlist):
+    out("hashcat(wrapper): wordlist nao encontrada: %s" % wordlist); sys.exit(2)
+
 potmap = {}
 if os.path.exists(pot):
-    for linha in open(pot, encoding="utf-8", errors="ignore"):
-        linha = linha.rstrip("\n")
-        if ":" in linha:
-            h, p = linha.split(":", 1); potmap[h.strip().lower()] = p
+    for linha in open(pot, "rb"):
+        linha = linha.rstrip(b"\n").rstrip(b"\r")
+        if b":" in linha:
+            h, p = linha.split(b":", 1); potmap[h.strip().lower().decode("ascii", "ignore")] = p
 for h, p in potmap.items():
-    if h in hashes: print("%s:%s" % (h, p))
-faltam = [h for h in hashes if h not in potmap]
+    if h in hashes:
+        sys.stdout.buffer.write(h.encode() + b":" + p + b"\n")
+faltam = set(bytes.fromhex(h) for h in hashes if h not in potmap)
 if faltam:
-    with open(posi[1], encoding="utf-8", errors="ignore") as wl, open(pot, "a", encoding="utf-8") as pf:
+    with open(wordlist, "rb") as wl, open(pot, "ab") as pf:
         for linha in wl:
-            cand = linha.rstrip("\n").rstrip("\r")
-            d = hashlib.md5(cand.encode()).hexdigest()
+            cand = linha.rstrip(b"\n")
+            if cand.endswith(b"\r"): cand = cand[:-1]
+            d = hashlib.md5(cand).digest()
             if d in faltam:
-                pf.write("%s:%s\n" % (d, cand)); pf.flush()
-                print("%s:%s" % (d, cand)); faltam.remove(d)
+                hx = d.hex()
+                pf.write(hx.encode() + b":" + cand + b"\n"); pf.flush()
+                sys.stdout.buffer.write(hx.encode() + b":" + cand + b"\n"); sys.stdout.buffer.flush()
+                faltam.remove(d)
                 if not faltam: break
-print("Recovered: %d/%d" % (len(hashes) - len(faltam), len(hashes)))
+out("Recovered: %d/%d" % (len(hashes) - len(faltam), len(hashes)))

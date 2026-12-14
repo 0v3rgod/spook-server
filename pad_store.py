@@ -284,7 +284,13 @@ _SCANS_PERFIS = {
     'LOG ANALYZER',
     'DEVICE HEALTH',
     'HASH ID',
+    'JOHN',
+    'JOHN SHOW',
+    'HASHCAT MD5',
     'AUTO PENTEST',
+    'WORKFLOW QUICK',
+    'WORKFLOW STANDARD',
+    'WORKFLOW DEEP',
 }
 
 

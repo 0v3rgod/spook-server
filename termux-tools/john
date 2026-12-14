@@ -1,6 +1,15 @@
 #!/data/data/com.termux/files/usr/bin/python
 # john (wrapper Termux): subconjunto Raw-MD5/Raw-SHA1 via dicionario, potfile ~/.john/john.pot
+# Uso:
+#   john --wordlist=<wl|rockyou padrao> --format=Raw-MD5 <hashfile|hashliteral>
+#   john --wordlist <wl> --format Raw-SHA1 <...>
+#   john --show [--format=Raw-MD5] [<hashfile|hashliteral>]   (sem alvo: despeja o pot)
 import hashlib, os, sys
+
+def out(txt):
+    sys.stdout.buffer.write(txt.encode("utf-8", "replace") + b"\n")
+    sys.stdout.buffer.flush()
+
 args = sys.argv[1:]
 wordlist = ""; fmt = "Raw-MD5"; show = False; pot = None; alvo_arq = None
 i = 0
@@ -11,48 +20,74 @@ while i < len(args):
     elif a.startswith("--format="): fmt = a.split("=", 1)[1]
     elif a == "--format" and i + 1 < len(args): i += 1; fmt = args[i]
     elif a.startswith("--pot="): pot = a.split("=", 1)[1]
+    elif a == "--pot" and i + 1 < len(args): i += 1; pot = args[i]
     elif a == "--show": show = True
     elif not a.startswith("-"): alvo_arq = a
     i += 1
+
 home = os.path.expanduser("~")
 pot = pot or os.path.join(home, ".john", "john.pot")
 os.makedirs(os.path.dirname(pot), exist_ok=True)
 algo_nome = fmt.lower().replace("raw-", "")
 if algo_nome not in ("md5", "sha1"):
-    print("john(wrapper): formato nao suportado: %s (so Raw-MD5/Raw-SHA1)" % fmt); sys.exit(2)
-def digesto(b):
-    return hashlib.md5(b).hexdigest() if algo_nome == "md5" else hashlib.sha1(b).hexdigest()
+    out("john(wrapper): formato nao suportado: %s (so Raw-MD5/Raw-SHA1)" % fmt); sys.exit(2)
+hexlen = 32 if algo_nome == "md5" else 40
+digest = hashlib.md5 if algo_nome == "md5" else hashlib.sha1
+
+def eh_literal(txt):
+    return len(txt) == hexlen and all(c in "0123456789abcdef" for c in txt.lower())
+
 def ler_pot():
     m = {}
     if os.path.exists(pot):
-        for linha in open(pot, encoding="utf-8", errors="ignore"):
-            linha = linha.rstrip("\n")
-            if ":" in linha:
-                h, p = linha.split(":", 1); m[h.strip().lower()] = p
+        for linha in open(pot, "rb"):
+            linha = linha.rstrip(b"\n").rstrip(b"\r")
+            if b":" in linha:
+                h, p = linha.split(b":", 1)
+                m[h.strip().lower().decode("ascii", "ignore")] = p
     return m
+
 hashes = []
 if alvo_arq and os.path.exists(alvo_arq):
     for linha in open(alvo_arq, encoding="utf-8", errors="ignore"):
         h = linha.strip().split(":")[0].strip().lower()
-        if h and all(c in "0123456789abcdef" for c in h): hashes.append(h)
+        if h and eh_literal(h): hashes.append(h)
+elif alvo_arq and eh_literal(alvo_arq.strip()):
+    hashes = [alvo_arq.strip().lower()]
 potmap = ler_pot()
+
 if show:
+    if not hashes:
+        for h, p in potmap.items():
+            sys.stdout.buffer.write(h.encode() + b":" + p + b"\n")
+        out("%dg %dl" % (len(potmap), 0))
+        sys.exit(0)
     achados = 0
     for h in hashes:
-        if h in potmap: print("%s:%s" % (h, potmap[h])); achados += 1
-    print("%dg %dl" % (achados, len(hashes) - achados))
+        if h in potmap:
+            sys.stdout.buffer.write(h.encode() + b":" + potmap[h] + b"\n"); achados += 1
+    out("%dg %dl" % (achados, len(hashes) - achados))
     sys.exit(0)
+
+if not wordlist:
+    padrao = os.path.join(home, "wordlists", "rockyou.txt")
+    if os.path.exists(padrao): wordlist = padrao
 if not wordlist or not os.path.exists(wordlist):
-    print("john(wrapper): wordlist nao encontrada: %s" % wordlist); sys.exit(2)
-faltam = [h for h in hashes if h not in potmap]
-print("Loaded %d password hashes (%s)" % (len(hashes), fmt))
+    out("john(wrapper): wordlist nao encontrada: %s" % wordlist); sys.exit(2)
+
+faltam_hex = [h for h in hashes if h not in potmap]
+faltam = set(bytes.fromhex(h) for h in faltam_hex)
+out("Loaded %d password hashes (%s)" % (len(hashes), fmt))
 if faltam:
-    with open(wordlist, encoding="utf-8", errors="ignore") as wl, open(pot, "a", encoding="utf-8") as pf:
+    with open(wordlist, "rb") as wl, open(pot, "ab") as pf:
         for linha in wl:
-            cand = linha.rstrip("\n").rstrip("\r")
-            d = digesto(cand.encode())
+            cand = linha.rstrip(b"\n")
+            if cand.endswith(b"\r"): cand = cand[:-1]
+            d = digest(cand).digest()
             if d in faltam:
-                pf.write("%s:%s\n" % (d, cand)); pf.flush()
-                print("%s:%s" % (d, cand)); faltam.remove(d)
+                hx = d.hex()
+                pf.write(hx.encode() + b":" + cand + b"\n"); pf.flush()
+                sys.stdout.buffer.write(hx.encode() + b":" + cand + b"\n"); sys.stdout.buffer.flush()
+                faltam.remove(d)
                 if not faltam: break
-print("%dg %dl" % (len(hashes) - len(faltam), len(faltam)))
+out("%dg %dl" % (len(hashes) - len(faltam), len(faltam)))

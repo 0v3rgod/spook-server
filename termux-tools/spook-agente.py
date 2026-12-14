@@ -272,9 +272,33 @@ REGISTRY = {
     'log_analyzer': {'nome': 'LOG ANALYZER', 'template': 'logcat -d -v threadtime | tail -n 200', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': False},
     'device_health': {'nome': 'DEVICE HEALTH', 'template': 'termux-battery-status; echo; df -h $HOME $PREFIX 2>/dev/null | head -5; grep MemAvailable /proc/meminfo; uptime', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': False},
     'hash_id': {'nome': 'HASH ID', 'template': 'hashid', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
+    'john': {'nome': 'JOHN', 'template': 'john --wordlist=$HOME/wordlists/rockyou.txt --format=Raw-MD5 {alvo}', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
+    'john_show': {'nome': 'JOHN SHOW', 'template': 'john --show --format=Raw-MD5 {alvo}', 'timeout': 30, 'precisa_portas': False, 'precisa_alvo': True},
+    'hashcat_md5': {'nome': 'HASHCAT MD5', 'template': 'hashcat -m 0 {alvo} $HOME/wordlists/rockyou.txt', 'timeout': 180, 'precisa_portas': False, 'precisa_alvo': True},
     'auto_pentest': {'nome': 'AUTO PENTEST', 'template': 'recon.sh', 'timeout': 300, 'precisa_portas': False, 'precisa_alvo': True},
 }
 
+
+
+# Registry externo (~BIN/spook_tools.json) sobrepoe o embutido quando presente.
+try:
+    _reg_ext = os.path.join(BIN, "spook_tools.json")
+    if os.path.exists(_reg_ext):
+        for _k, _v in json.load(open(_reg_ext, encoding="utf-8")).items():
+            if not _k.startswith("workflow_"):
+                REGISTRY[_k] = _v
+except Exception:
+    pass
+
+WORKFLOWS = {
+    "quick": {"nome": "WORKFLOW QUICK",
+              "passos": ["live_host", "common_ports"]},
+    "standard": {"nome": "WORKFLOW STANDARD",
+                 "passos": ["live_host", "common_ports", "service_scan", "os_detection"]},
+    "deep": {"nome": "WORKFLOW DEEP",
+             "passos": ["live_host", "full_ports", "complete_scan", "vuln_targeted",
+                        "aggressive_scan", "ssh_audit", "tls_audit", "smb_enum", "ftp_anon"]},
+}
 
 
 def _montar_cmd(tool, alvo, portas, extra):
@@ -320,6 +344,110 @@ def _executar_job(job_id, nome, cmd, alvo, tmo, tok, inv=""):
            "upload": up, "enfileirado": enfileirado, "investigation": inv,
            "saida": saida, "saida_truncada": truncado,
            "duracao": round(time.time() - _ult.get(job_id, {}).get("inicio", time.time()), 1)}
+    with _lock:
+        _ult[job_id] = res
+    _CANCELADOS.discard(job_id)
+
+
+
+
+def _executar_workflow(job_id, wf_slug, alvo, tok, inv=""):
+    """Roda a cadeia de passos em sequencia; cada passo vira um relatorio
+    proprio (com a mesma INVESTIGATION) e, no fim, um resumo WORKFLOW vai
+    como relatorio extra. /cancel <job_id> derruba o passo em curso."""
+    wf = WORKFLOWS[wf_slug]
+    nome = wf["nome"]
+    passos = wf["passos"]
+    inicio = time.time()
+    with _lock:
+        _ult[job_id] = {"id": job_id, "nome": nome, "estado": "rodando",
+                        "inicio": inicio, "investigation": inv,
+                        "workflow": wf_slug, "passos": [], "passo_atual": None}
+    resultados = []
+    cancelado = False
+    for slug in passos:
+        if job_id in _CANCELADOS:
+            cancelado = True
+            break
+        ent = REGISTRY.get(slug)
+        if not ent:
+            resultados.append({"tool": slug, "nome": slug, "rc": 127,
+                               "log": "", "duracao": 0.0, "upload_ok": False,
+                               "enfileirado": False, "estado": "erro",
+                               "erro": "tool ausente no registry"})
+            continue
+        cmd, erro = _montar_cmd(slug, alvo, "", "")
+        if erro:
+            resultados.append({"tool": slug, "nome": ent.get("nome") or slug,
+                               "rc": 400, "log": "", "duracao": 0.0,
+                               "upload_ok": False, "enfileirado": False,
+                               "estado": "erro", "erro": erro})
+            continue
+        nome_passo = ent.get("nome") or slug
+        with _lock:
+            _ult[job_id]["passo_atual"] = nome_passo
+            _ult[job_id]["passos"] = list(resultados)
+        t0 = time.time()
+        passo_sid = "%s-%s" % (job_id, slug)
+        log = os.path.join(SCANS, _nome_arquivo(nome_passo, alvo, passo_sid))
+        rc, nbytes = _rodar(cmd, log, int(ent.get("timeout") or TIMEOUT_PADRAO),
+                            _cabecalho(nome_passo, alvo, cmd, passo_sid, inv),
+                            job_id=job_id)
+        up = _subir(log, nome_passo, nome_passo, tok)
+        enfileirado = False if up.get("ok") else _enfileirar(log, nome_passo, nome_passo)
+        item = {"tool": slug, "nome": nome_passo, "rc": rc, "bytes": nbytes,
+                "log": os.path.basename(log), "duracao": round(time.time() - t0, 1),
+                "upload_ok": bool(up.get("ok")), "enfileirado": enfileirado,
+                "estado": "fim"}
+        if job_id in _CANCELADOS:
+            item["estado"] = "cancelado"
+            resultados.append(item)
+            cancelado = True
+            with _lock:
+                _ult[job_id]["passos"] = list(resultados)
+                _ult[job_id]["passo_atual"] = None
+            break
+        resultados.append(item)
+        with _lock:
+            _ult[job_id]["passos"] = list(resultados)
+            _ult[job_id]["passo_atual"] = None
+    resumo_cmd = "workflow %s: %s" % (wf_slug, " -> ".join(passos))
+    linhas = [_cabecalho(nome, alvo, resumo_cmd, job_id, inv), "Passos:", ""]
+    for idx, r in enumerate(resultados, 1):
+        linhas.append("%d. %s rc=%s %.1fs log=%s upload=%s%s estado=%s" % (
+            idx, r.get("nome") or r.get("tool"), r.get("rc"), r.get("duracao") or 0.0,
+            r.get("log") or "-", "ok" if r.get("upload_ok") else "falhou",
+            " (enfileirado)" if r.get("enfileirado") else "", r.get("estado")))
+        if r.get("erro"):
+            linhas.append("    erro: %s" % r["erro"])
+    ok = sum(1 for r in resultados if r.get("rc") == 0)
+    linhas += ["",
+               ("CANCELADO pelo usuario apos %d/%d passos (%d ok)" % (len(resultados), len(passos), ok))
+               if cancelado else
+               ("Workflow concluido: %d/%d passos ok" % (ok, len(passos))),
+               "", _rodape()]
+    texto_resumo = "\n".join(linhas)
+    log_resumo = os.path.join(SCANS, _nome_arquivo(nome, alvo, job_id))
+    try:
+        with open(log_resumo, "w", encoding="utf-8") as arq:
+            arq.write(texto_resumo)
+    except Exception:
+        pass
+    up = _subir(log_resumo, nome, nome, tok)
+    enfileirado = False if up.get("ok") else _enfileirar(log_resumo, nome, nome)
+    saida, truncado = _ler_saida(log_resumo)
+    try:
+        nbytes = os.path.getsize(log_resumo)
+    except Exception:
+        nbytes = 0
+    rc_final = -15 if cancelado else (0 if resultados and all(r.get("rc") == 0 for r in resultados) else 1)
+    res = {"id": job_id, "nome": nome, "rc": rc_final, "bytes": nbytes,
+           "log": os.path.basename(log_resumo),
+           "estado": "cancelado" if cancelado else "fim",
+           "upload": up, "enfileirado": enfileirado, "investigation": inv,
+           "workflow": wf_slug, "passos": resultados, "passo_atual": None,
+           "saida": saida, "saida_truncada": truncado,
+           "duracao": round(time.time() - inicio, 1)}
     with _lock:
         _ult[job_id] = res
     _CANCELADOS.discard(job_id)
@@ -372,18 +500,35 @@ class H(BaseHTTPRequestHandler):
                     pass
                 return self._json(200, {"ok": True, "job_id": jid, "cancelando": True})
             return self._json(200, {"ok": True, "job_id": jid, "cancelando": False})
-        if caminho == "/run":
+        if caminho in ("/run", "/workflow"):
             tool = (d.get("tool") or "").strip()
+            if caminho == "/workflow" and not tool:
+                _wf = (d.get("workflow") or "").strip().lower()
+                tool = ("workflow_" + _wf) if _wf else ""
             alvo = (d.get("alvo") or d.get("target") or "").strip()
             portas = (d.get("portas") or d.get("ports") or "").strip()
             extra = (d.get("extra") or "").strip()
             inv = re.sub(r"[^A-Za-z0-9 _\-]", "", (d.get("investigation") or "").strip())[:60]
+            if tool.startswith("workflow_"):
+                wf_slug = tool[len("workflow_"):]
+                if wf_slug not in WORKFLOWS:
+                    return self._json(400, {"erro": "workflow desconhecido: %s" % tool})
+                _cmdv, _errov = _montar_cmd("live_host", alvo, "", "")
+                if _errov:
+                    return self._json(400, {"erro": _errov})
+                job_id = uuid.uuid4().hex[:12]
+                threading.Thread(target=_executar_workflow,
+                                 args=(job_id, wf_slug, alvo, tok, inv),
+                                 daemon=True).start()
+                return self._json(202, {"job_id": job_id, "tool": tool,
+                                        "estado": "rodando", "investigation": inv,
+                                        "workflow": wf_slug})
             cmd, erro = _montar_cmd(tool, alvo, portas, extra)
             if erro:
                 return self._json(400, {"erro": erro})
             ent = REGISTRY[tool]
             tmo = int(d.get("timeout") or ent.get("timeout") or TIMEOUT_PADRAO)
-            tmo = max(5, min(tmo, 600))
+            tmo = max(5, min(tmo, 900))
             job_id = uuid.uuid4().hex[:12]
             threading.Thread(target=_executar_job,
                              args=(job_id, ent.get("nome") or tool, cmd, alvo, tmo, tok, inv),
