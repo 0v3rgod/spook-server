@@ -25,7 +25,7 @@ REL_DIR = Path(os.environ.get("SPOOK_RELATORIOS_DIR",
 PAD_DIR = Path(os.environ.get("SPOOK_PAD_DIR",
                               str(Path.home() / "spook-relay/data/pad")))
 
-RE_CAMPO = re.compile(r"^\s*(PROFILE|TARGET|DATE|HOST|COMMAND|SOURCE)\s*:\s*(.*)$")
+RE_CAMPO = re.compile(r"^\s*(PROFILE|TARGET|DATE|HOST|COMMAND|SOURCE|INVESTIGATION)\s*:\s*(.*)$")
 RE_PORTA = re.compile(r"^(\d+)/(tcp|udp)\s+open\s+(\S+)(?:\s+(.*))?$", re.M)
 RE_HOSTUP = re.compile(r"scan report for (\S+)[^\n]*\nHost is up")
 RE_CERT_FIM = re.compile(r"Not valid after:\s*(\d{4}-\d\d-\d\d)")
@@ -125,6 +125,7 @@ def carregar_relatorios():
             "cert_fim": cert_fim,
             "cert_cn": cert_cn,
             "nikto": nikto,
+            "investigacao": ((estrut.get("investigation", "") if estrut else "") or campos.get("INVESTIGATION", "")),
         })
     relatorios.sort(key=lambda r: r["data"], reverse=True)
     return relatorios
@@ -209,6 +210,24 @@ def _tipo_host(ip, nome, portas):
     return "host"
 
 
+def _agrupar_investigacoes(relatorios):
+    grupos = {}
+    for rel in relatorios:
+        nome = (rel.get("investigacao") or "").strip()
+        if not nome:
+            continue
+        g = grupos.setdefault(nome, {"nome": nome, "total": 0, "ultimo": None, "perfis": set()})
+        g["total"] += 1
+        g["perfis"].add(rel.get("perfil") or "?")
+        if g["ultimo"] is None or rel["data"] > g["ultimo"]:
+            g["ultimo"] = rel["data"]
+    saida = [{"nome": g["nome"], "total": g["total"],
+              "ultimo": g["ultimo"].strftime("%d/%m %H:%M") if g["ultimo"] else "",
+              "perfis": sorted(g["perfis"])} for g in grupos.values()]
+    saida.sort(key=lambda g: g["ultimo"], reverse=True)
+    return saida
+
+
 def agregar(relatorios, nomes=None):
     hosts = {}
     for rel in sorted(relatorios, key=lambda r: r["data"]):
@@ -291,6 +310,7 @@ def agregar(relatorios, nomes=None):
                   for ip, h in sorted(hosts.items())],
         "findings": findings,
         "historico": [{"dia": d, "total": por_dia[d]} for d in dias],
+        "investigacoes": _agrupar_investigacoes(relatorios),
         "totais": {
             "relatorios": len(relatorios),
             "hosts": len(hosts),
@@ -406,7 +426,12 @@ def _render_inicial(agg, st):
         linha("Arch (notebook)", "online" if st["arch"] else "offline", st["arch"]) +
         f'<div>Memória: {st["mem_pct"]}% · Disco: {st["disco_pct"]}% · Load: {", ".join(str(x) for x in st["load"])}</div>' +
         f'<div>Arquivos de relatório: {st["relatorios_arquivos"]} · Notas SCANS no PAD: {st["notas_scans_pad"]}</div>')
-    return {"__AGORA__": _html.escape(st["agora"]), "__CARDS__": cards,
+    invest_html = "".join(
+        f'<div><b>{_html.escape(i["nome"])}</b> — {i["total"]} scan(s) · '
+        f'{_html.escape(", ".join(i["perfis"]))} · último {_html.escape(i["ultimo"])}</div>'
+        for i in agg.get("investigacoes") or []) or \
+        "Nenhuma investigação ainda — use o campo Investigation na aba Scans."
+    return {"__INVEST__": invest_html, "__AGORA__": _html.escape(st["agora"]), "__CARDS__": cards,
             "__MAPA__": _mapa_svg(agg["hosts"]), "__FINDINGS__": findings,
             "__HIST__": hist, "__HOSTS__": hosts_html, "__STATUS__": status_html}
 
@@ -436,6 +461,7 @@ PAGINA = """<!doctype html>
 <div class="cards" id="cards">__CARDS__</div>
 <h2>Mapa de rede</h2><div class="box" id="mapa">__MAPA__</div>
 <h2>Findings</h2><div class="box" id="findings">__FINDINGS__</div>
+<h2>Investigações</h2><div class="box" id="invest">__INVEST__</div>
 <h2>Histórico de scans</h2><div class="box"><div class="bars" id="hist">__HIST__</div></div>
 <h2>Hosts e portas (estado mais recente)</h2><div class="box" id="hosts">__HOSTS__</div>
 <h2>Estado do hub</h2><div class="box" id="status">__STATUS__</div>
@@ -478,6 +504,10 @@ async function renderDash() {
     ? '<table><tr><th>Sev.</th><th>Finding</th><th>Alvo</th><th>Detalhe</th></tr>' +
       resumo.findings.map(f => `<tr><td class="sev-${esc(f.sev)}">${esc(f.sev)}</td><td>${esc(f.titulo)}</td><td>${esc(f.alvo)}</td><td>${esc(f.detalhe)}</td></tr>`).join('') + '</table>'
     : 'Nenhum finding.';
+  const invEl = document.getElementById('invest');
+  if (invEl) invEl.innerHTML = resumo.investigacoes?.length
+    ? resumo.investigacoes.map(i => `<div><b>${esc(i.nome)}</b> — ${i.total} scan(s) · ${esc(i.perfis.join(', '))} · último ${esc(i.ultimo)}</div>`).join('')
+    : 'Nenhuma investigação ainda — use o campo Investigation na aba Scans.';
   const max = Math.max(1, ...resumo.historico.map(h => h.total));
   document.getElementById('hist').innerHTML = resumo.historico.map(h =>
     `<div><div class="bar" style="height:${Math.round(100*h.total/max)}px" title="${esc(h.dia)}: ${h.total}"></div><div class="dia">${esc(h.dia.slice(5))}</div></div>`).join('') || 'sem dados';

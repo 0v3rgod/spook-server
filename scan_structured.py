@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCHEMA = 1
 
-RE_CAMPO = re.compile(r"^\s*(PROFILE|TARGET|DATE|HOST|COMMAND|SOURCE|ID)\s*:\s*(.*)$")
+RE_CAMPO = re.compile(r"^\s*(PROFILE|TARGET|DATE|HOST|COMMAND|SOURCE|ID|INVESTIGATION)\s*:\s*(.*)$")
 RE_PORTA = re.compile(r"^(\d+)/(tcp|udp)\s+open\s+(\S+)(?:\s+(.*))?$")
 RE_CERT_FIM = re.compile(r"Not valid after:\s*(\d{4}-\d\d-\d\d)")
 RE_CERT_CN = re.compile(r"Subject: .*commonName=([^/\s]+)")
@@ -82,6 +82,7 @@ def _parse(texto):
         "target": campos.get("TARGET", ""),
         "date": campos.get("DATE", ""),
         "host_exec": campos.get("HOST", ""),
+        "investigation": campos.get("INVESTIGATION", ""),
         "command": campos.get("COMMAND", ""),
         "status_http": status_http,
         "headers": headers,

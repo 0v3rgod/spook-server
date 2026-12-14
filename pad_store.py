@@ -258,15 +258,19 @@ _SCANS_PERFIS = {
     'VULN SCAN',
     'VULN TARGETED',
     'BANNER GRAB',
+    'AGGRESSIVE SCAN',
+    'SERVICE SCAN',
     'HTTP HEADERS',
     'HTTP RESPONSE',
     'GOBUSTER DIRS',
     'NIKTO',
+    'TLS AUDIT',
     'DNS RECORDS',
     'DNS ANY',
     'SUBDOMAINS',
     'SMB ENUM',
     'FTP ANON',
+    'SSH AUDIT',
     'SSL/TLS INFO',
     'WHOIS',
     'PUBLIC IP',
@@ -298,7 +302,7 @@ def nota_de_scan(caminho, nome):
     campos = {}
     comando = ""
     for linha in bruto.splitlines()[:25]:
-        m = _re.match(r"\s*(PROFILE|TARGET|DATE|COMMAND|HOST|SOURCE|ID)\s*:\s*(.*)", linha)
+        m = _re.match(r"\s*(PROFILE|TARGET|DATE|COMMAND|HOST|SOURCE|ID|INVESTIGATION)\s*:\s*(.*)", linha)
         if m and m.group(1) not in campos:
             campos[m.group(1)] = m.group(2).strip()
         if not comando and linha.strip().startswith("$ "):
@@ -329,6 +333,9 @@ def nota_de_scan(caminho, nome):
     if campos.get("HOST"):
         linhas.append(f"Host de execucao: {campos['HOST']}")
     linhas.append(f"Arquivo: {nome} (Scans > REPORTS)")
+    _inv = campos.get("INVESTIGATION", "")
+    if _inv:
+        linhas.append(f"Investigacao: {_inv}")
 
     try:
         _ant = [n for n in listar() if (n.get("pasta") or "") == "SCANS" and not n.get("removido")
