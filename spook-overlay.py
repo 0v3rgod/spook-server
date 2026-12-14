@@ -2343,7 +2343,6 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             topo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             l1 = Gtk.Label(label=nome, xalign=0)
             l1.set_hexpand(True)
-            l1.set_ellipsize(Pango.EllipsizeMode.END)
             l1.set_tooltip_text(nome)
             l2 = Gtk.Label(label=str(total))
             topo.append(l1)
