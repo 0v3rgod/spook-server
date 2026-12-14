@@ -1089,12 +1089,12 @@ class SpookOverlay(Gtk.Application):
                 return s
         seg = max(0.0, (datetime.datetime.now() - dt).total_seconds())
         if seg < 60:
-            return "agora"
+            return "just now"
         if seg < 3600:
-            return f"há {int(seg // 60)}min"
+            return f"{int(seg // 60)}min ago"
         if seg < 86400:
-            return f"há {int(seg // 3600)}h"
-        return f"há {int(seg // 86400)}d"
+            return f"{int(seg // 3600)}h ago"
+        return f"{int(seg // 86400)}d ago"
 
     def _radar_get_json(self, caminho):
         with urllib.request.urlopen(DASHBOARD_URL + caminho, timeout=15) as r:
@@ -1108,6 +1108,34 @@ class SpookOverlay(Gtk.Application):
     def _radar_def_status(self, texto):
         self._radar_status(texto)
         return False
+
+    def _radar_copiar(self, texto, msg):
+        try:
+            Gdk.Display.get_default().get_clipboard().set_text(str(texto))
+            self._radar_status(msg)
+        except Exception as e:
+            self._radar_status(f"Copy failed: {e}")
+
+    def _radar_scan_host(self, perfil):
+        try:
+            self._abrir_scan_dialog(perfil)
+        except Exception as e:
+            self._radar_status(f"Could not open scan dialog: {e}")
+
+    def _radar_countdown_tick(self):
+        try:
+            u = self._radar_u
+            if not (self._radar_state or {}).get("auto"):
+                u["countdown"].set_text("auto off")
+                return True
+            self._radar_count -= 1
+            if self._radar_count <= 0:
+                self._radar_count = 60
+                self._radar_refresh()
+            u["countdown"].set_text(f"refresh in {self._radar_count}s")
+        except Exception:
+            pass
+        return True
 
     def _pagina_radar(self):
         """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
@@ -1127,6 +1155,7 @@ class SpookOverlay(Gtk.Application):
         self._radar_hist_data = []
         self._radar_report_bases = []
         self._radar_bar_seq = 0
+        self._radar_count = 60
         self._radar_wins = []
         u = self._radar_u
 
@@ -1138,22 +1167,23 @@ class SpookOverlay(Gtk.Application):
         cab.set_margin_start(10)
         cab.set_margin_end(10)
         cab.set_margin_top(8)
-        titulo = Gtk.Label(label="RADAR — dashboard de scans", xalign=0)
+        titulo = Gtk.Label(label="RADAR — scan dashboard", xalign=0)
         titulo.add_css_class("spook-section-title")
         cab.append(titulo)
-        btn_att = Gtk.Button(label="↻ Atualizar (r)")
+        btn_att = Gtk.Button(label="↻ Refresh (r)")
         btn_att.connect("clicked", lambda _b: self._radar_refresh())
-        btn_auto = Gtk.Button(label="Auto: ligado (a)")
+        btn_auto = Gtk.Button(label="Auto: on (a)")
         btn_auto.connect("clicked", lambda _b: self._radar_trocar_auto())
-        btn_help = Gtk.Button(label="Ajuda (?)")
+        btn_help = Gtk.Button(label="Help (?)")
         btn_help.connect("clicked", lambda _b: self._radar_open_help())
-        btn_nav = Gtk.Button(label="Abrir no navegador")
-        btn_nav.connect("clicked", lambda _b: subprocess.Popen(["xdg-open", DASHBOARD_URL]))
         cab.append(btn_att)
         cab.append(btn_auto)
         cab.append(btn_help)
-        cab.append(btn_nav)
         u["btn_auto"] = btn_auto
+        countdown_lbl = Gtk.Label(label="refresh in 60s", xalign=0)
+        countdown_lbl.add_css_class("spook-note")
+        cab.append(countdown_lbl)
+        u["countdown"] = countdown_lbl
         caixa.append(cab)
 
         filtros = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1161,7 +1191,7 @@ class SpookOverlay(Gtk.Application):
         filtros.set_margin_end(10)
         busca = Gtk.SearchEntry()
         busca.set_size_request(220, -1)
-        busca.set_placeholder_text("Buscar… ( / )")
+        busca.set_placeholder_text("Search… ( / )")
         busca.set_hexpand(True)
         busca.connect("search-changed", lambda _e: self._radar_agendar_busca())
         busca.connect("activate", lambda _e: self._radar_refresh())
@@ -1181,11 +1211,11 @@ class SpookOverlay(Gtk.Application):
             u[chave + "_modelo"] = modelo
             return dd
 
-        filtros.append(_dropdown("perfil", "Perfil do scan"))
-        filtros.append(_dropdown("inv", "Investigação"))
+        filtros.append(_dropdown("perfil", "Scan profile"))
+        filtros.append(_dropdown("inv", "Investigation"))
         host_entry = Gtk.Entry()
         host_entry.set_size_request(160, -1)
-        host_entry.set_placeholder_text("Host/IP alvo ou executor")
+        host_entry.set_placeholder_text("Target/executor host/IP")
         host_entry.connect("changed", lambda _e: self._radar_agendar_busca())
         filtros.append(host_entry)
         u["host_entry"] = host_entry
@@ -1201,9 +1231,9 @@ class SpookOverlay(Gtk.Application):
         cards_box.set_margin_start(10)
         cards_box.set_margin_end(10)
         u["cards"] = {}
-        for chave, rotulo in (("relatorios", "RELATÓRIOS"), ("hosts", "DISPOSITIVOS"),
-                              ("portas_abertas", "PORTAS ABERTAS"), ("findings", "FINDINGS"),
-                              ("investigacoes", "INVESTIGAÇÕES"), ("ultimo_scan", "ÚLTIMO SCAN")):
+        for chave, rotulo in (("relatorios", "REPORTS"), ("hosts", "DEVICES"),
+                              ("portas_abertas", "OPEN PORTS"), ("findings", "FINDINGS"),
+                              ("investigacoes", "INVESTIGATIONS"), ("ultimo_scan", "LAST SCAN")):
             valor = Gtk.Label(label="—", xalign=0)
             valor.set_markup('<span size="18000" weight="bold">—</span>')
             card = self._card(rotulo, [valor])
@@ -1212,7 +1242,7 @@ class SpookOverlay(Gtk.Application):
             u["cards"][chave] = valor
         caixa.append(cards_box)
 
-        status_lbl = Gtk.Label(label="Carregando dashboard…", xalign=0)
+        status_lbl = Gtk.Label(label="Loading dashboard…", xalign=0)
         status_lbl.add_css_class("spook-note")
         status_lbl.set_margin_start(10)
         caixa.append(status_lbl)
@@ -1236,7 +1266,7 @@ class SpookOverlay(Gtk.Application):
         rede_lbl.add_css_class("spook-note")
         mapa_box.append(mapa_flow)
         mapa_box.append(rede_lbl)
-        exp_mapa = Gtk.Expander(label="Mapa de rede")
+        exp_mapa = Gtk.Expander(label="Network map")
         exp_mapa.set_expanded(True)
         exp_mapa.set_child(mapa_box)
         conteudo.append(exp_mapa)
@@ -1270,7 +1300,7 @@ class SpookOverlay(Gtk.Application):
 
         # Investigações (retratil)
         invest_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        exp_inv = Gtk.Expander(label="Investigações")
+        exp_inv = Gtk.Expander(label="Investigations")
         exp_inv.set_expanded(True)
         exp_inv.set_child(invest_box)
         conteudo.append(exp_inv)
@@ -1278,7 +1308,7 @@ class SpookOverlay(Gtk.Application):
         u["sec_invest"] = exp_inv
 
         # Relatórios (fixo, paginado)
-        r_titulo = Gtk.Label(label="RELATÓRIOS RECENTES", xalign=0)
+        r_titulo = Gtk.Label(label="RECENT REPORTS", xalign=0)
         r_titulo.add_css_class("spook-section-title")
         conteudo.append(r_titulo)
         reports_lb = Gtk.ListBox()
@@ -1288,10 +1318,10 @@ class SpookOverlay(Gtk.Application):
         u["reports_lb"] = reports_lb
         u["sec_reports"] = r_titulo
         pager = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        btn_prev = Gtk.Button(label="◀ Anterior (p)")
+        btn_prev = Gtk.Button(label="◀ Previous (p)")
         btn_prev.connect("clicked", lambda _b: self._radar_pagina(-1))
         info = Gtk.Label(label="")
-        btn_next = Gtk.Button(label="Próxima (n) ▶")
+        btn_next = Gtk.Button(label="Next (n) ▶")
         btn_next.connect("clicked", lambda _b: self._radar_pagina(1))
         pager.append(btn_prev)
         pager.append(info)
@@ -1302,7 +1332,7 @@ class SpookOverlay(Gtk.Application):
         u["reports_info"] = info
 
         # Perfis / Serviços / Histórico (retrateis, lado a lado quando cabe)
-        exp_perfis = Gtk.Expander(label="Perfis mais usados")
+        exp_perfis = Gtk.Expander(label="Most used profiles")
         exp_perfis.set_expanded(True)
         perfis_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_perfis.set_child(perfis_box)
@@ -1310,10 +1340,10 @@ class SpookOverlay(Gtk.Application):
 
         hist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         hist_toggle = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._radar_btn_barras = Gtk.Button(label="Barras")
+        self._radar_btn_barras = Gtk.Button(label="Bars")
         self._radar_btn_barras.add_css_class("spook-tab-on")
         self._radar_btn_barras.connect("clicked", lambda _b: self._radar_trocar_hist("barras"))
-        self._radar_btn_area = Gtk.Button(label="Área (t)")
+        self._radar_btn_area = Gtk.Button(label="Area (t)")
         self._radar_btn_area.add_css_class("spook-tab")
         self._radar_btn_area.connect("clicked", lambda _b: self._radar_trocar_hist("area"))
         hist_toggle.append(self._radar_btn_barras)
@@ -1324,7 +1354,7 @@ class SpookOverlay(Gtk.Application):
         hist_area.set_draw_func(self._radar_desenhar_hist, None)
         hist_box.append(hist_toggle)
         hist_box.append(hist_area)
-        exp_hist = Gtk.Expander(label="Histórico de scans (30 dias)")
+        exp_hist = Gtk.Expander(label="Scan history (30 days)")
         exp_hist.set_expanded(True)
         exp_hist.set_child(hist_box)
         u["hist_area"] = hist_area
@@ -1337,7 +1367,7 @@ class SpookOverlay(Gtk.Application):
         grade.append(exp_hist)
         conteudo.append(grade)
 
-        exp_serv = Gtk.Expander(label="Serviços mais vistos")
+        exp_serv = Gtk.Expander(label="Most seen services")
         exp_serv.set_expanded(True)
         serv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_serv.set_child(serv_box)
@@ -1345,7 +1375,7 @@ class SpookOverlay(Gtk.Application):
         u["serv_box"] = serv_box
 
         # Hosts (fixo)
-        h_titulo = Gtk.Label(label="HOSTS E PORTAS", xalign=0)
+        h_titulo = Gtk.Label(label="HOSTS AND PORTS", xalign=0)
         h_titulo.add_css_class("spook-section-title")
         conteudo.append(h_titulo)
         hosts_lb = Gtk.ListBox()
@@ -1358,7 +1388,7 @@ class SpookOverlay(Gtk.Application):
 
         # Exportar + hub (retratil, comeca fechado)
         exp_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        for tipo, rotulo in (("findings", "CSV findings"), ("reports", "CSV relatórios"),
+        for tipo, rotulo in (("findings", "CSV findings"), ("reports", "CSV reports"),
                              ("hosts", "CSV hosts")):
             b = Gtk.Button(label=rotulo)
             b.connect("clicked", lambda _b, t=tipo: self._radar_export(t))
@@ -1368,7 +1398,7 @@ class SpookOverlay(Gtk.Application):
         hub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         hub_box.append(exp_box)
         hub_box.append(hub_lbl)
-        exp_hub = Gtk.Expander(label="Estado do hub / exportar CSV")
+        exp_hub = Gtk.Expander(label="Hub status / export CSV")
         exp_hub.set_expanded(False)
         exp_hub.set_child(hub_box)
         conteudo.append(exp_hub)
@@ -1376,8 +1406,8 @@ class SpookOverlay(Gtk.Application):
         u["sec_hub"] = exp_hub
 
         hints = Gtk.Label(
-            label="Teclas: / buscar · ? ajuda · j/k navegar relatórios · Enter abrir · n/p páginas · "
-                  "r atualizar · a auto · t gráfico · 1–6 seções · Esc fechar janela",
+            label="Keys: / search · ? help · j/k browse reports · Enter open · n/p pages · "
+                  "r refresh · a auto · t chart · 1–6 sections · Esc close windows",
             xalign=0, wrap=True)
         hints.add_css_class("spook-note")
         conteudo.append(hints)
@@ -1394,23 +1424,15 @@ class SpookOverlay(Gtk.Application):
         teclado.connect("key-pressed", self._radar_tecla)
         caixa.add_controller(teclado)
 
-        GLib.timeout_add_seconds(60, self._radar_auto_tick)
+        GLib.timeout_add(1000, self._radar_countdown_tick)
         self._radar_atualizar = lambda *_a: self._radar_refresh()
         self._radar_refresh()
         return caixa
 
-    def _radar_auto_tick(self):
-        try:
-            if (getattr(self, "_radar_state", {}) or {}).get("auto"):
-                self._radar_refresh()
-        except Exception:
-            pass
-        return True
-
     def _radar_trocar_auto(self):
         st = self._radar_state
         st["auto"] = not st.get("auto", True)
-        lbl = "Auto: ligado (a)" if st["auto"] else "Auto: desligado (a)"
+        lbl = "Auto: on (a)" if st["auto"] else "Auto: off (a)"
         try:
             self._radar_u["btn_auto"].set_label(lbl)
         except Exception:
@@ -1478,6 +1500,7 @@ class SpookOverlay(Gtk.Application):
         if getattr(self, "_radar_ocupado", False):
             return
         self._radar_ocupado = True
+        self._radar_count = 60
         st = dict(self._radar_state)
 
         def _busca():
@@ -1494,7 +1517,7 @@ class SpookOverlay(Gtk.Application):
                 reports = self._radar_get_json("api/reports?" + qs)
                 GLib.idle_add(self._radar_aplicar, resumo, status_hub, reports)
             except Exception as e:
-                GLib.idle_add(self._radar_def_status, f"Falha ao buscar o dashboard: {e}")
+                GLib.idle_add(self._radar_def_status, f"Failed to fetch dashboard: {e}")
             finally:
                 self._radar_ocupado = False
 
@@ -1561,7 +1584,7 @@ class SpookOverlay(Gtk.Application):
         try:
             self._radar_aplicar_inner(resumo, status_hub, reports)
         except Exception as e:
-            self._radar_status(f"Erro ao montar o RADAR: {e}")
+            self._radar_status(f"Error building RADAR: {e}")
         return False
 
     def _radar_aplicar_inner(self, resumo, status_hub, reports):
@@ -1570,9 +1593,9 @@ class SpookOverlay(Gtk.Application):
         self._radar_summary = resumo
         self._radar_hist_data = resumo.get("historico") or []
         t = resumo.get("totais") or {}
-        for chave, rotulo in (("relatorios", "RELATÓRIOS"), ("hosts", "DISPOSITIVOS"),
+        for chave, rotulo in (("relatorios", "REPORTS"), ("hosts", "DEVICES"),
                                ("portas_abertas", "PORTAS"), ("findings", "FINDINGS"),
-                               ("investigacoes", "INVESTIGAÇÕES"), ("ultimo_scan", "")):
+                               ("investigacoes", "INVESTIGATIONS"), ("ultimo_scan", "")):
             try:
                 valor = t.get(chave, "—")
                 u["cards"][chave].set_markup(
@@ -1581,11 +1604,11 @@ class SpookOverlay(Gtk.Application):
                 pass
         rede = resumo.get("rede") or {}
         u["rede_lbl"].set_text(
-            (f'{rede.get("total", 0)} dispositivo(s) no snapshot da LAN '
-             f'(gerado em {rede.get("gerado_em") or "—"}) · {t.get("hosts_sem_scan", 0)} sem scan ainda · '
-             f'tracejado/sem scan = só descoberto')
+            (f'{rede.get("total", 0)} device(s) in the LAN snapshot '
+             f'(generated {rede.get("gerado_em") or "—"}) · {t.get("hosts_sem_scan", 0)} with no scan yet · '
+             f'dashed/no scan = discovered only')
             if rede.get("total") else
-            "Snapshot de descoberta LAN não carregado — rode atualizar_rede.py no Arch.")
+            "LAN discovery snapshot not loaded — run atualizar_rede.py on the Arch.")
         meta = (reports or {}).get("meta") or {}
         self._radar_popular("perfil", meta.get("perfis") or [])
         self._radar_popular("inv", meta.get("investigacoes") or [])
@@ -1602,14 +1625,14 @@ class SpookOverlay(Gtk.Application):
             f"Umbrel (hub): {'online' if sh.get('umbrel_relay') else 'offline'} · "
             f"Oracle: {'online' if sh.get('oracle') else 'offline'} · "
             f"Arch: {'online' if sh.get('arch') else 'offline'}",
-            f"Memória: {sh.get('mem_pct', '?')}% · Disco: {sh.get('disco_pct', '?')}% · "
+            f"Memory: {sh.get('mem_pct', '?')}% · Disk: {sh.get('disco_pct', '?')}% · "
             f"Load: {', '.join(str(x) for x in (sh.get('load') or []))}",
-            f"Arquivos de relatório: {sh.get('relatorios_arquivos', '?')} · "
-            f"Notas SCANS no PAD: {sh.get('notas_scans_pad', '?')} · "
-            f"Dashboard no ar há {(sh.get('uptime_s', 0) or 0) // 3600}h{((sh.get('uptime_s', 0) or 0) % 3600) // 60}m",
+            f"Report files: {sh.get('relatorios_arquivos', '?')} · "
+            f"PAD SCANS notes: {sh.get('notas_scans_pad', '?')} · "
+            f"Dashboard up for {(sh.get('uptime_s', 0) or 0) // 3600}h{((sh.get('uptime_s', 0) or 0) % 3600) // 60}m",
         ]
         u["hub_lbl"].set_text(chr(10).join(linhas_hub))
-        self._radar_status("Atualizado " + datetime.datetime.now().strftime("%H:%M:%S"))
+        self._radar_status("Updated " + datetime.datetime.now().strftime("%H:%M:%S"))
 
     def _radar_reconstruir_mapa(self, resumo):
         flow = self._radar_u["mapa_flow"]
@@ -1624,7 +1647,7 @@ class SpookOverlay(Gtk.Application):
             titulo_m = '<span foreground="%s">●</span> <b>%s</b>' % (
                 cor, GLib.markup_escape_text(str(nome), -1))
             if h.get("sem_scan"):
-                sub = f"{h.get('ip', '')} · sem scan"
+                sub = f"{h.get('ip', '')} · no scan"
             else:
                 svcs = " ".join(f"{p.get('porta')}/{p.get('servico', '')}" for p in (h.get("portas") or [])[:3])
                 sub = ((h.get("ip", "") + " " + svcs).strip() if h.get("nome") else svcs)
@@ -1658,9 +1681,11 @@ class SpookOverlay(Gtk.Application):
         cont = resumo.get("findings_por_sev") or {}
         todos = resumo.get("findings") or []
         self._clear(u["chips"])
+        _sev_disp = {"TODAS": "ALL", "Crítico": "Critical", "Alto": "High",
+                     "Médio": "Medium", "Baixo": "Low", "Info": "Info"}
         for sev in ("TODAS", "Crítico", "Alto", "Médio", "Baixo", "Info"):
             n = len(todos) if sev == "TODAS" else int(cont.get(sev, 0))
-            b = Gtk.Button(label=f"{sev} ({n})")
+            b = Gtk.Button(label=f"{_sev_disp.get(sev, sev)} ({n})")
             b.add_css_class("spook-tab-on" if st.get("sev") == sev else "spook-tab")
             b.connect("clicked", lambda _b, s=sev: self._radar_set_sev(s))
             u["chips"].append(b)
@@ -1671,7 +1696,7 @@ class SpookOverlay(Gtk.Application):
         for f in lista:
             cor = self._RADAR_CORES_SEV.get(f.get("sev", ""), "#90A4AE")
             pill = '<span foreground="%s"><b>[%s]</b></span>' % (
-                cor, GLib.markup_escape_text(str(f.get("sev", "?")), -1))
+                cor, GLib.markup_escape_text(str({"Crítico": "Critical", "Alto": "High", "Médio": "Medium", "Baixo": "Low", "Info": "Info"}.get(f.get("sev", ""), f.get("sev", "?"))), -1))
             txt = "%s <b>%s</b> — %s: %s" % (
                 pill, GLib.markup_escape_text(str(f.get("titulo", "")), -1),
                 GLib.markup_escape_text(str(f.get("alvo", "")), -1),
@@ -1682,7 +1707,7 @@ class SpookOverlay(Gtk.Application):
             u["finding_bases"].append(f.get("evidencia") or "")
         if not lista:
             row = Gtk.ListBoxRow()
-            row.set_child(self._radar_linha([("Nenhum finding para este filtro.", {})]))
+            row.set_child(self._radar_linha([("No findings for this filter.", {})]))
             lb.append(row)
             u["finding_bases"].append("")
         try:
@@ -1709,11 +1734,11 @@ class SpookOverlay(Gtk.Application):
         self._clear(box)
         invs = resumo.get("investigacoes") or []
         if not invs:
-            box.append(Gtk.Label(label="Nenhuma investigação ainda — use o campo Investigation na aba Scans.", xalign=0))
+            box.append(Gtk.Label(label="No investigations yet — use the Investigation field in the Scans tab.", xalign=0))
             return
         for inv in invs:
             cor = self._radar_hex(inv.get("nome", ""))
-            txt = '<span foreground="%s">●</span> <b>%s</b> — %s scan(s) · %s · último %s' % (
+            txt = '<span foreground="%s">●</span> <b>%s</b> — %s scan(s) · %s · last %s' % (
                 cor, GLib.markup_escape_text(str(inv.get("nome", "")), -1), inv.get("total", 0),
                 GLib.markup_escape_text(", ".join(inv.get("perfis") or []), -1),
                 GLib.markup_escape_text(str(inv.get("ultimo", "")), -1))
@@ -1768,14 +1793,14 @@ class SpookOverlay(Gtk.Application):
             self._radar_report_bases.append(r.get("base", ""))
         if not itens:
             row = Gtk.ListBoxRow()
-            row.set_child(self._radar_linha([("Nenhum relatório para este filtro.", {})]))
+            row.set_child(self._radar_linha([("No reports for this filter.", {})]))
             lb.append(row)
             self._radar_report_bases.append("")
         total = int(reports.get("total", 0))
         off = int(st.get("offset", 0))
         ini = off + 1 if total else 0
         fim = off + len(itens)
-        u["reports_info"].set_text(f"{ini}–{fim} de {total}")
+        u["reports_info"].set_text(f"{ini}–{fim} of {total}")
         u["btn_prev"].set_sensitive(off > 0)
         u["btn_next"].set_sensitive(fim < total)
 
@@ -1790,7 +1815,7 @@ class SpookOverlay(Gtk.Application):
     def _radar_reconstruir_barras(self, destino, itens, chave):
         self._clear(destino)
         if not itens:
-            destino.append(Gtk.Label(label="sem dados", xalign=0))
+            destino.append(Gtk.Label(label="no data", xalign=0))
             return
         mx = max((int(i.get("total", 0)) for i in itens), default=0) or 1
         for item in itens:
@@ -1829,7 +1854,7 @@ class SpookOverlay(Gtk.Application):
             if h.get("nome"):
                 ip_m += ' <span color="#7C8A99">(%s)</span>' % GLib.markup_escape_text(str(h["nome"]), -1)
             if h.get("sem_scan"):
-                ip_m += ' <span color="#90A4AE"><i>sem scan</i></span>'
+                ip_m += ' <span color="#90A4AE"><i>no scan</i></span>'
             portas = " · ".join(f"{p.get('porta')}/{p.get('proto')} {p.get('servico', '')}"
                                  for p in (h.get("portas") or []))
             row = Gtk.ListBoxRow()
@@ -1847,7 +1872,7 @@ class SpookOverlay(Gtk.Application):
             u["host_ips"].append(ip_txt)
         if not (resumo.get("hosts") or []):
             row = Gtk.ListBoxRow()
-            row.set_child(self._radar_linha([("sem hosts registrados", {})]))
+            row.set_child(self._radar_linha([("no hosts recorded", {})]))
             lb.append(row)
             u["host_ips"].append("")
 
@@ -1957,10 +1982,13 @@ class SpookOverlay(Gtk.Application):
         vbox.set_margin_top(10)
         vbox.set_margin_bottom(10)
         vbox.append(conteudo)
-        btn_fechar = Gtk.Button(label="Fechar")
+        btn_fechar = Gtk.Button(label="Close")
         btn_fechar.connect("clicked", lambda _b, j=win: j.destroy())
         vbox.append(btn_fechar)
         win.set_child(vbox)
+        esc = Gtk.EventControllerKey()
+        esc.connect("key-pressed", lambda *_a, j=win: (j.destroy(), True)[1])
+        win.add_controller(esc)
         wins = getattr(self, "_radar_wins", None)
         if wins is None:
             self._radar_wins = wins = []
@@ -1970,7 +1998,7 @@ class SpookOverlay(Gtk.Application):
         return win
 
     def _radar_open_host(self, ip):
-        self._radar_status(f"Carregando host {ip}…")
+        self._radar_status(f"Loading host {ip}…")
 
         def _busca():
             try:
@@ -1992,14 +2020,32 @@ class SpookOverlay(Gtk.Application):
         titulo.add_css_class("spook-section-title")
         box.append(titulo)
         if d.get("sem_scan"):
-            meta = Gtk.Label(label="Descoberto na LAN, ainda sem scan. "
-                                   "Rode um scan (ex.: LIVE HOST) para popular portas e histórico.", xalign=0, wrap=True)
+            meta = Gtk.Label(label="Discovered on the LAN, no scan yet. "
+                                   "Run a scan (e.g. LIVE HOST) to populate ports and history.", xalign=0, wrap=True)
         else:
-            meta = Gtk.Label(label=f"Primeiro scan: {d.get('primeiro') or '—'} · Último scan: {d.get('ultimo') or '—'} · "
-                                   f"Scans envolvendo: {d.get('scans', 0)}", xalign=0, wrap=True)
+            meta = Gtk.Label(label=f"First scan: {d.get('primeiro') or '—'} · Last scan: {d.get('ultimo') or '—'} · "
+                                   f"Scans involving: {d.get('scans', 0)}", xalign=0, wrap=True)
         meta.add_css_class("spook-note")
         box.append(meta)
-        rot = Gtk.Label(label="PORTAS ABERTAS", xalign=0)
+        rot_scan = Gtk.Label(label="SCAN THIS HOST", xalign=0)
+        rot_scan.add_css_class("spook-card-title")
+        box.append(rot_scan)
+        linha_scan = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_copia_ip = Gtk.Button(label="Copy IP")
+        btn_copia_ip.connect("clicked", lambda _b: self._radar_copiar(ip, f"Copied IP {ip}"))
+        linha_scan.append(btn_copia_ip)
+        for _nome, _cmd, _desc in (
+                ("COMMON PORTS", "nmap -sT --top-ports 100 {alvo}", "Top 100 TCP ports"),
+                ("SERVICE SCAN", "nmap -sT -sV --top-ports 100 {alvo}", "Service versions on common ports"),
+                ("COMPLETE SCAN", "nmap -sC -sV {alvo}", "Default scripts + version detection"),
+                ("FULL PORTS", "nmap -p- --min-rate 3000 {alvo}", "All 65535 TCP ports")):
+            _perfil = {"nome": _nome, "desc": _desc, "cmd": _cmd, "alvo": True,
+                       "portas": False, "alvo_padrao": ip}
+            _btn = Gtk.Button(label=_nome.title())
+            _btn.connect("clicked", lambda _b, pf=_perfil: self._radar_scan_host(pf))
+            linha_scan.append(_btn)
+        box.append(linha_scan)
+        rot = Gtk.Label(label="OPEN PORTS", xalign=0)
         rot.add_css_class("spook-card-title")
         box.append(rot)
         portas = d.get("portas") or []
@@ -2007,7 +2053,7 @@ class SpookOverlay(Gtk.Application):
             for p in portas:
                 txt = f"{p.get('porta')}/{p.get('proto')}  {p.get('servico', '')}  {p.get('versao', '')}".strip()
                 if p.get("desde"):
-                    txt += f"   (desde {p['desde']})"
+                    txt += f"   (since {p['desde']})"
                 lbl = Gtk.Label(label=txt, xalign=0, wrap=True)
                 lbl.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(txt, -1))
                 if p.get("base"):
@@ -2017,8 +2063,8 @@ class SpookOverlay(Gtk.Application):
                 else:
                     box.append(lbl)
         else:
-            box.append(Gtk.Label(label="Nenhuma porta aberta registrada.", xalign=0))
-        rot2 = Gtk.Label(label="RELATÓRIOS RECENTES", xalign=0)
+            box.append(Gtk.Label(label="No open ports recorded.", xalign=0))
+        rot2 = Gtk.Label(label="RECENT REPORTS", xalign=0)
         rot2.add_css_class("spook-card-title")
         box.append(rot2)
         lb = Gtk.ListBox()
@@ -2045,14 +2091,14 @@ class SpookOverlay(Gtk.Application):
 
         lb.connect("row-activated", _ativar)
         if not bases:
-            rot2.set_text("RELATÓRIOS RECENTES — nenhum ainda para este host")
+            rot2.set_text("RECENT REPORTS — none yet for this host")
             lb.append(Gtk.ListBoxRow())
         box.append(self._scroll(lb))
         self._radar_janela(f"RADAR — {ip}", box, 680, 580)
         return False
 
     def _radar_open_report(self, base):
-        self._radar_status(f"Carregando relatório {base}…")
+        self._radar_status(f"Loading report {base}…")
 
         def _busca():
             try:
@@ -2065,20 +2111,20 @@ class SpookOverlay(Gtk.Application):
 
     def _radar_mostrar_report(self, d, base):
         if d.get("erro"):
-            lbl = Gtk.Label(label=f"Relatório {base}: {d.get('erro')}", xalign=0, wrap=True)
-            self._radar_janela(f"RADAR — relatório", lbl, 520, 180)
+            lbl = Gtk.Label(label=f"Report {base}: {d.get('erro')}", xalign=0, wrap=True)
+            self._radar_janela(f"RADAR — report", lbl, 520, 180)
             return False
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        titulo = Gtk.Label(label=f"{d.get('perfil') or 'Relatório'}"
+        titulo = Gtk.Label(label=f"{d.get('perfil') or 'Report'}"
                                  + (f" — {d.get('alvo')}" if d.get("alvo") else ""), xalign=0)
         titulo.add_css_class("spook-section-title")
         box.append(titulo)
         meta_txt = chr(10).join(x for x in [
-            f"Data: {d.get('data', '')}",
-            f"Host de execução: {d.get('host_exec', '')}",
-            f"Investigação: {d.get('investigacao', '')}" if d.get("investigacao") else "",
-            f"Comando: {d.get('comando', '')}" if d.get("comando") else "",
-            f"Arquivo: {d.get('base', base)}.txt",
+            f"Date: {d.get('data', '')}",
+            f"Execution host: {d.get('host_exec', '')}",
+            f"Investigation: {d.get('investigacao', '')}" if d.get("investigacao") else "",
+            f"Command: {d.get('comando', '')}" if d.get("comando") else "",
+            f"File: {d.get('base', base)}.txt",
         ] if x)
         meta = Gtk.Label(label=meta_txt, xalign=0, wrap=True)
         meta.add_css_class("spook-note")
@@ -2096,7 +2142,7 @@ class SpookOverlay(Gtk.Application):
                 elif f.get("linha"):
                     linhas.append(str(f["linha"]))
             if linhas:
-                rot = Gtk.Label(label=f"FINDINGS ESTRUTURADOS ({len(achados)})", xalign=0)
+                rot = Gtk.Label(label=f"STRUCTURED FINDINGS ({len(achados)})", xalign=0)
                 rot.add_css_class("spook-card-title")
                 box.append(rot)
                 ls = Gtk.Label(label=chr(10).join(linhas), xalign=0, wrap=True)
@@ -2109,43 +2155,62 @@ class SpookOverlay(Gtk.Application):
         except Exception:
             pass
         tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        tv.get_buffer().set_text(d.get("texto") or "(vazio)")
+        tv.get_buffer().set_text(d.get("texto") or "(empty)")
         box.append(self._scroll(tv))
+        acoes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_copy = Gtk.Button(label="Copy report")
+        btn_copy.connect("clicked", lambda _b: self._radar_copiar(
+            d.get("texto") or "", "Report copied to clipboard"))
+        btn_save = Gtk.Button(label="Save .txt")
+
+        def _salvar(_b):
+            try:
+                destino = Path.home() / "Downloads" / (str(d.get("base", base)) + ".txt")
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_text(d.get("texto") or "", encoding="utf-8")
+                self._radar_status(f"Report saved to {destino}")
+            except Exception as e:
+                self._radar_status(f"Save failed: {e}")
+
+        btn_save.connect("clicked", _salvar)
+        acoes.append(btn_copy)
+        acoes.append(btn_save)
+        box.append(acoes)
         self._radar_janela(f"RADAR — {base}", box, 780, 640)
         return False
 
     def _radar_open_help(self):
         txt = chr(10).join([
-            "RADAR — como ler o painel",
+            "RADAR — how to read this panel",
             "",
-            "Cards: resumo geral (relatórios, dispositivos, portas, findings, investigações).",
-            "Mapa de rede: clique num dispositivo para o detalhe (portas e relatórios dele).",
-            "Tracejado e selo “sem scan” = descoberto na LAN, ainda sem nenhum relatório.",
-            "Findings: clique num alerta com evidência para abrir o relatório de origem.",
-            "Investigações: clique para filtrar os relatórios por aquele nome.",
-            "Relatórios: clique (ou Enter) para ler o relatório completo em janela própria.",
-            "Seções secundárias (mapa, investigações, perfis, histórico, serviços, hub)",
-            "são retráteis — clique no título para recolher e liberar espaço na tela.",
+            "Cards: overall totals (reports, devices, ports, findings, investigations).",
+            "Network map: click a device for its detail (ports and its reports).",
+            "Dashed border and 'no scan' badge = discovered on the LAN, no report yet.",
+            "Findings: click a finding with evidence to open its source report.",
+            "Investigations: click to filter the reports table by that name.",
+            "Reports: click (or Enter) to read the full report in its own window.",
+            "Secondary sections (map, investigations, profiles, history, services, hub)",
+            "are collapsible — click a title to fold them away and free up screen space.",
             "",
-            "Legenda de cores",
-            "Severidade: Crítico vermelho · Alto laranja · Médio amarelo · Baixo ciano · Info cinza.",
-            "Mapa: gateway amarelo · servidor ciano · notebook roxo · celular verde ·",
-            "impressora rosa · host genérico cinza. A cor de perfil/investigação/serviço é",
-            "uma identidade fixa derivada do nome (só para reconhecer em vários lugares).",
+            "Color legend",
+            "Severity: Critical red · High orange · Medium yellow · Low cyan · Info gray.",
+            "Map: gateway yellow · server cyan · notebook purple · phone green ·",
+            "printer pink · generic host gray. Profile/investigation/service colors are",
+            "fixed visual IDs derived from the name (recognition only, no risk meaning).",
             "",
-            "Atalhos de teclado (nesta aba)",
-            "/  ir para a busca            ?  esta ajuda",
-            "j / k  navegar nos relatórios  Enter ou o  abrir o selecionado",
-            "n / p  páginas                 r  atualizar agora",
-            "a  auto-refresh (60s)          t  gráfico barras/área",
-            "1–6  seções (ver rodapé)       0  topo · Esc  fechar a janela do overlay",
+            "Keyboard shortcuts (this tab)",
+            "/  go to search                 ?  this help",
+            "j / k  move in reports list    Enter or o  open selected",
+            "n / p  pages                   r  refresh now",
+            "a  auto-refresh (60s)          t  history chart bars/area",
+            "1-6  sections (see footer)     0  top · Esc  close detail windows",
             "",
-            "Atalhos não disparam enquanto você digita nos filtros.",
-            "A URL no navegador continua disponível pelo botão “Abrir no navegador”.",
+            "Shortcuts do not fire while typing in the filters.",
+            "All data comes from the Umbrel dashboard API over the tailnet.",
         ])
         lbl = Gtk.Label(label=txt, xalign=0, valign=Gtk.Align.START, wrap=True)
         lbl.set_selectable(True)
-        self._radar_janela("RADAR — ajuda", self._scroll(lbl), 640, 560)
+        self._radar_janela("RADAR — help", self._scroll(lbl), 640, 560)
 
     def _radar_export(self, tipo):
         def _busca():
@@ -2155,9 +2220,9 @@ class SpookOverlay(Gtk.Application):
                 destino = Path.home() / "Downloads" / f"spook-{tipo}.csv"
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 destino.write_text(conteudo, encoding="utf-8")
-                GLib.idle_add(self._radar_def_status, f"CSV salvo em {destino}")
+                GLib.idle_add(self._radar_def_status, f"CSV saved to {destino}")
             except Exception as e:
-                GLib.idle_add(self._radar_def_status, f"Falha ao exportar CSV: {e}")
+                GLib.idle_add(self._radar_def_status, f"Failed to export CSV: {e}")
 
         threading.Thread(target=_busca, daemon=True).start()
 
@@ -2949,6 +3014,8 @@ class SpookOverlay(Gtk.Application):
             target_entry = Gtk.Entry()
             target_entry.add_css_class("spook-input")
             target_entry.set_placeholder_text("Target (IP/domain/URL)")
+            if perfil.get("alvo_padrao"):
+                target_entry.set_text(str(perfil["alvo_padrao"]))
             vbox.append(target_entry)
         if perfil.get("portas"):
             ports_entry = Gtk.Entry()
