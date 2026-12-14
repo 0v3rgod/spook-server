@@ -1319,6 +1319,63 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         box.append(linha)
         self._radar_janela("RADAR — finding", box, 600, 280)
 
+    _RADAR_PORTAS_SENSIVEIS = {22, 23, 445, 3389, 5900}
+
+    def _radar_porta_sensivel(self, chave):
+        try:
+            return int(str(chave).split("/")[0]) in self._RADAR_PORTAS_SENSIVEIS
+        except Exception:
+            return False
+
+    def _radar_portas_path(self):
+        return Path.home() / ".config" / "spook" / "radar_portas_vistas.json"
+
+    def _radar_carregar_portas(self):
+        try:
+            dados = json.loads(self._radar_portas_path().read_text(encoding="utf-8"))
+            vistos = dados.get("vistos")
+            if isinstance(vistos, dict):
+                return vistos
+        except Exception:
+            pass
+        return {}
+
+    def _radar_salvar_portas(self):
+        self._radar_gravar_json(self._radar_portas_path(),
+                                {"vistos": getattr(self, "_radar_portas_vistos", {}) or {}})
+
+    def _radar_vigiar_portas(self, resumo):
+        """Notifica porta nova aberta; portas sensiveis ganham alerta proprio."""
+        eventos = resumo.get("eventos_porta") or []
+        if not eventos:
+            return
+        vistos = getattr(self, "_radar_portas_vistos", None)
+        if vistos is None:
+            vistos = self._radar_portas_vistos = self._radar_carregar_portas()
+        anteriores = set(vistos)
+        agora = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        mudou = False
+        novos = []
+        for ev in eventos:
+            host = str(ev.get("host") or "")
+            base = str(ev.get("base") or "")
+            nome = str(ev.get("nome") or "")
+            for porta in (ev.get("abertas") or []):
+                chave = f"{host}|{base}|{porta}"
+                if chave in vistos:
+                    continue
+                vistos[chave] = {"porta": porta, "host": host, "nome": nome, "primeiro": agora}
+                mudou = True
+                if anteriores:
+                    novos.append((host, nome, porta))
+        if mudou:
+            self._radar_salvar_portas()
+        for host, nome, porta in novos[:5]:
+            sens = self._radar_porta_sensivel(porta)
+            self._radar_notificar("%s opened: %s on %s%s" % (
+                "SENSITIVE port" if sens else "New port", porta, host,
+                (" (%s)" % nome) if nome else ""))
+
     def _radar_hosts_path(self):
         return Path.home() / ".config" / "spook" / "radar_hosts_vistos.json"
 
@@ -1527,6 +1584,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_pins = self._radar_carregar_pins()
         self._radar_som_mudo = self._radar_carregar_som()
         self._radar_hosts_vistos = self._radar_carregar_hosts()
+        self._radar_portas_vistos = self._radar_carregar_portas()
         self._radar_triagem = self._radar_carregar_triagem()
         self._radar_criticos = None
         u = self._radar_u
@@ -2090,6 +2148,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_reconstruir_pins()
         self._radar_render_agendados()
         self._radar_vigiar_hosts(resumo)
+        self._radar_vigiar_portas(resumo)
         self._radar_reconstruir_barras(u["perfis_box"], resumo.get("perfis") or [], "nome")
         self._radar_reconstruir_barras(u["serv_box"], resumo.get("top_portas") or [], "servico")
         u["hist_area"].queue_draw()
@@ -2634,8 +2693,13 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 txt = f"{p.get('porta')}/{p.get('proto')}  {p.get('servico', '')}  {p.get('versao', '')}".strip()
                 if p.get("desde"):
                     txt += f"   (since {p['desde']})"
+                sens = self._radar_porta_sensivel(f"{p.get('porta')}/{p.get('proto')}")
+                if sens:
+                    txt += "   SENSITIVE"
                 lbl = Gtk.Label(label=txt, xalign=0, wrap=True)
-                lbl.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(txt, -1))
+                lbl.set_markup('%s<span font_family="monospace">%s</span>' % (
+                    '<span foreground="#FF5C6C"><b>[!]</b></span> ' if sens else "",
+                    GLib.markup_escape_text(txt, -1)))
                 if p.get("base"):
                     b = Gtk.Button(child=lbl)
                     b.connect("clicked", lambda _bt, base=p["base"]: self._radar_open_report(base))
@@ -2650,14 +2714,20 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         _mudancas = d.get("mudancas") or []
         if _mudancas:
             for _m in _mudancas:
+                _prefixo = f"{_m.get('data', '')} {_m.get('perfil', '')}: "
                 _partes = []
                 if _m.get("abertas"):
-                    _partes.append("+ " + ", ".join(_m["abertas"]))
+                    _partes.append("+ " + ", ".join(
+                        ('<span foreground="#FF5C6C"><b>%s</b></span>' % GLib.markup_escape_text(p, -1))
+                        if self._radar_porta_sensivel(p) else GLib.markup_escape_text(p, -1)
+                        for p in _m["abertas"]))
                 if _m.get("fechadas"):
-                    _partes.append("- " + ", ".join(_m["fechadas"]))
-                _txtm = f"{_m.get('data', '')} {_m.get('perfil', '')}: " + " · ".join(_partes)
-                _lblm = Gtk.Label(label=_txtm, xalign=0, wrap=True)
-                _lblm.set_markup('<span font_family="monospace">%s</span>' % GLib.markup_escape_text(_txtm, -1))
+                    _partes.append("- " + ", ".join(
+                        GLib.markup_escape_text(p, -1) for p in _m["fechadas"]))
+                _txtm = _prefixo + " · ".join(_partes)
+                _lblm = Gtk.Label(xalign=0, wrap=True)
+                _lblm.set_markup('<span font_family="monospace">%s%s</span>' % (
+                    GLib.markup_escape_text(_prefixo, -1), " · ".join(_partes)))
                 if _m.get("base"):
                     _btnm = Gtk.Button(child=_lblm)
                     _btnm.add_css_class("radar-btn")

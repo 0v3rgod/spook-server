@@ -15,6 +15,9 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
+# No repo o spook_hosts.py fica na raiz; no Umbrel, ao lado do script.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from spook_hosts import ip as _host_ip
 
 

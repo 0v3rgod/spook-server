@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.parse
@@ -23,6 +24,9 @@ from collections import Counter
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+# No repo o spook_hosts.py fica na raiz; no Umbrel, ao lado do app.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import spook_hosts as _hosts
 
@@ -366,6 +370,15 @@ def agregar(relatorios, nomes=None, descobertos=None):
     top_portas = [{"servico": s, "total": t, "hosts": len(svc_hosts.get(s, ()))}
                   for s, t in svc_conta.most_common(8)]
     sem_scan = sum(1 for h in hosts.values() if not h.get("scans"))
+    eventos_porta = []
+    for ip in hosts:
+        envolvidos = [r for r in relatorios
+                      if ip in r["hosts_up"] or r["alvo"] == ip
+                      or any(p.get("host") == ip for p in r["portas"])]
+        for m in mudancas_de_portas(envolvidos, ip, limite=5):
+            if m.get("abertas"):
+                eventos_porta.append(dict(m, host=ip, nome=hosts[ip].get("nome", "")))
+    eventos_porta.sort(key=lambda e: e.get("quando", ""), reverse=True)
     return {
         "hosts": [{"ip": ip, "nome": h.get("nome", ""), "tipo": _tipo_host(ip, h.get("nome", ""), h["portas"]),
                    "ultimo": h["ultimo"].strftime("%d/%m %H:%M") if h["ultimo"] else "",
@@ -382,6 +395,7 @@ def agregar(relatorios, nomes=None, descobertos=None):
         "investigacoes": investigacoes,
         "perfis": perfis,
         "top_portas": top_portas,
+        "eventos_porta": eventos_porta[:30],
         "totais": {
             "relatorios": len(relatorios),
             "hosts": len(hosts),
@@ -484,21 +498,16 @@ def relatorio_detalhe(base):
     }, 200
 
 
-def host_detalhe(ip):
-    ip = (ip or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", ip):
-        return {"erro": "host invalido"}, 400
-    rel, agg = dados_cached()
-    entrada = next((h for h in agg["hosts"] if h["ip"] == ip), None)
-    envolvidos = [r for r in rel
-                  if ip in r["hosts_up"] or r["alvo"] == ip
-                  or any(p.get("host") == ip for p in r["portas"])]
-    if entrada is None and not envolvidos:
-        return {"erro": "host nao encontrado"}, 404
-    datas = [r["data"] for r in envolvidos]
-    _FULLISH = {"FULL PORTS", "COMPLETE SCAN", "AGGRESSIVE SCAN", "COMMON PORTS",
-                "SERVICE SCAN", "FAST NMAP GATEWAY", "OS DETECTION", "AUTO PENTEST"}
+_FULLISH = {"FULL PORTS", "COMPLETE SCAN", "AGGRESSIVE SCAN", "COMMON PORTS",
+            "SERVICE SCAN", "FAST NMAP GATEWAY", "OS DETECTION", "AUTO PENTEST"}
 
+
+def mudancas_de_portas(envolvidos, ip, limite=15):
+    """Timeline de portas abertas/fechadas entre scans completos do host.
+
+    So compara perfis completos (um scan parcial pareceria 'porta fechada') e
+    so registra abertas/fechadas (servico/versao variam por tipo de scan).
+    """
     def _portas_do(r):
         m = {}
         for p in r["portas"]:
@@ -516,16 +525,31 @@ def host_detalhe(ip):
             if m:
                 observ.append((r, m))
     mudancas = []
-    for (ra, ma), (rb, mb) in zip(observ, observ[1:]):
+    for (_ra, ma), (rb, mb) in zip(observ, observ[1:]):
         abertas = sorted(set(mb) - set(ma), key=_ordem_porta)
         fechadas = sorted(set(ma) - set(mb), key=_ordem_porta)
-        alteradas = []  # servico/versao variam por tipo de scan: so abertas/fechadas tem sinal limpo
-        if abertas or fechadas or alteradas:
+        if abertas or fechadas:
             mudancas.append({"data": rb["data"].strftime("%d/%m %H:%M"),
+                             "quando": rb["data"].isoformat(),
                              "perfil": rb["perfil"], "base": rb["base"],
                              "abertas": abertas, "fechadas": fechadas,
-                             "alteradas": alteradas})
-    mudancas = list(reversed(mudancas[-15:]))
+                             "alteradas": []})
+    return list(reversed(mudancas[-limite:]))
+
+
+def host_detalhe(ip):
+    ip = (ip or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", ip):
+        return {"erro": "host invalido"}, 400
+    rel, agg = dados_cached()
+    entrada = next((h for h in agg["hosts"] if h["ip"] == ip), None)
+    envolvidos = [r for r in rel
+                  if ip in r["hosts_up"] or r["alvo"] == ip
+                  or any(p.get("host") == ip for p in r["portas"])]
+    if entrada is None and not envolvidos:
+        return {"erro": "host nao encontrado"}, 404
+    datas = [r["data"] for r in envolvidos]
+    mudancas = mudancas_de_portas(envolvidos, ip)
     return {
         "ip": ip,
         "nome": (entrada or {}).get("nome", ""),
