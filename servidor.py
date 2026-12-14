@@ -1022,9 +1022,9 @@ def emitir_metricas_periodicas():
                 if relay_bridge_sio and getattr(relay_bridge_sio, 'connected', False):
                     relay_bridge_sio.emit('metricas_notebook', metricas)
             except Exception as e:
-                log.warning(f"bridge metricas_notebook falhou: {e}")
+                print(f"bridge metricas_notebook falhou: {e}", flush=True)
         except Exception as e:
-            log.warning(f"emitir_metricas_periodicas: {e}")
+            print(f"emitir_metricas_periodicas: {e}", flush=True)
 
 
 @socketio.on("connect")

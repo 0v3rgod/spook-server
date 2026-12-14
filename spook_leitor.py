@@ -415,12 +415,13 @@ class SpookLeitorManager:
             if abrir:
                 GLib.idle_add(lambda: self._abrir_livro({**ficha, "caminho": str(destino)}))
         except Exception as e:
+            msg = str(e)
             if "parcial" in dir():
                 try:
                     parcial.unlink(missing_ok=True)
                 except Exception:
                     pass
-            GLib.idle_add(lambda: self._set_status_sync(f"✕ download failed: {e}"))
+            GLib.idle_add(lambda: self._set_status_sync(f"✕ download failed: {msg}"))
         finally:
             self._baixando.discard(book_id)
 
@@ -447,7 +448,8 @@ class SpookLeitorManager:
                 r.raise_for_status()
                 GLib.idle_add(lambda: self._set_status_sync(f"✓ {titulo or caminho.stem} published"))
             except Exception as e:
-                GLib.idle_add(lambda: self._set_status_sync(f"✕ publish failed: {e}"))
+                msg = str(e)
+                GLib.idle_add(lambda: self._set_status_sync(f"✕ publish failed: {msg}"))
 
         threading.Thread(target=_up, daemon=True).start()
 
@@ -1006,8 +1008,9 @@ class SpookLeitorManager:
                         raise RuntimeError(dados.get("erro") or "import failed")
                     livro = dados.get("livro") or {}
                 except Exception as e:
+                    msg = str(e)
                     def _err():
-                        status.set_text(f"Import failed: {e}")
+                        status.set_text(f"Import failed: {msg}")
                         win.set_sensitive(True)
                     GLib.idle_add(_err)
                     return

@@ -25,6 +25,7 @@ import uuid
 from pathlib import Path
 
 import requests
+import hub_store
 
 import gi
 
@@ -1624,7 +1625,7 @@ class SpookPadManager:
                 due = p.get("dueDate", p.get("due_date", 0))
                 if due == 0:
                     purchase = e.get("purchase_date", e.get("created_at", 0))
-                    if inicio_ms <= purchase < fim_mes:
+                    if inicio_ms <= purchase < fim_ms:
                         resultado.append({
                             "expense_id": e["id"],
                             "description": e.get("title") or e.get("titulo") or e.get("description", "Expense"),
