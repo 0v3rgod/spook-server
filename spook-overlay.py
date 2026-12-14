@@ -1241,6 +1241,138 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_gravar_json(self._radar_som_path(),
                                 {"mudo": bool(getattr(self, "_radar_som_mudo", False))})
 
+    _RADAR_TRIAGEM = {
+        "novo": ("NEW", "#5CE1E6"),
+        "reconhecido": ("ACK", "#FFC400"),
+        "falso": ("FALSE+", "#90A4AE"),
+        "resolvido": ("FIXED", "#00C853"),
+    }
+
+    def _radar_findings_path(self):
+        return Path.home() / ".config" / "spook" / "radar_findings.json"
+
+    def _radar_carregar_triagem(self):
+        try:
+            dados = json.loads(self._radar_findings_path().read_text(encoding="utf-8"))
+            if isinstance(dados, dict):
+                return dados
+        except Exception:
+            pass
+        return {}
+
+    def _radar_salvar_triagem(self):
+        self._radar_gravar_json(self._radar_findings_path(),
+                                getattr(self, "_radar_triagem", {}) or {})
+
+    def _radar_chave_finding(self, f):
+        return "|".join((str(f.get("sev", "")), str(f.get("titulo", "")), str(f.get("alvo", ""))))
+
+    def _radar_estado_finding(self, f):
+        item = (getattr(self, "_radar_triagem", {}) or {}).get(self._radar_chave_finding(f)) or {}
+        return item.get("estado", "novo")
+
+    def _radar_definir_estado(self, f, estado):
+        tri = getattr(self, "_radar_triagem", None)
+        if tri is None:
+            tri = self._radar_triagem = {}
+        chave = self._radar_chave_finding(f)
+        if estado == "novo":
+            tri.pop(chave, None)
+        else:
+            tri[chave] = {"estado": estado,
+                          "em": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                          "titulo": str(f.get("titulo", "")), "alvo": str(f.get("alvo", ""))}
+        self._radar_salvar_triagem()
+        self._radar_refresh()
+
+    def _radar_abrir_finding(self, f):
+        if not f:
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tit = Gtk.Label(label=str(f.get("titulo", "")), xalign=0, wrap=True)
+        tit.add_css_class("spook-card-title")
+        box.append(tit)
+        box.append(Gtk.Label(label="%s · %s\n%s" % (f.get("sev", ""), f.get("alvo", ""),
+                                                   f.get("detalhe", "")),
+                             xalign=0, wrap=True))
+        estado_lbl = Gtk.Label(label="Triage: %s" % self._radar_estado_finding(f), xalign=0)
+        box.append(estado_lbl)
+        linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        botoes = {}
+        for estado, (rot, _cor) in self._RADAR_TRIAGEM.items():
+            b = Gtk.Button(label=rot)
+            b.add_css_class("radar-btn")
+            botoes[estado] = b
+            linha.append(b)
+
+        def _aplicar(estado):
+            self._radar_definir_estado(f, estado)
+            estado_lbl.set_text("Triage: %s" % estado)
+            for e, botao in botoes.items():
+                botao.remove_css_class("radar-btn-primary")
+                if e == estado:
+                    botao.add_css_class("radar-btn-primary")
+
+        for estado, b in botoes.items():
+            b.connect("clicked", lambda _b, e=estado: _aplicar(e))
+        _aplicar(self._radar_estado_finding(f))
+        box.append(linha)
+        self._radar_janela("RADAR — finding", box, 600, 280)
+
+    def _radar_hosts_path(self):
+        return Path.home() / ".config" / "spook" / "radar_hosts_vistos.json"
+
+    def _radar_carregar_hosts(self):
+        try:
+            dados = json.loads(self._radar_hosts_path().read_text(encoding="utf-8"))
+            vistos = dados.get("vistos")
+            if isinstance(vistos, dict):
+                return vistos
+        except Exception:
+            pass
+        return {}
+
+    def _radar_salvar_hosts(self):
+        self._radar_gravar_json(self._radar_hosts_path(),
+                                {"vistos": getattr(self, "_radar_hosts_vistos", {}) or {}})
+
+    def _radar_vigiar_hosts(self, resumo):
+        """Notifica host novo comparando com os ja vistos (MAC ou IP)."""
+        hosts = resumo.get("hosts") or []
+        if not hosts:
+            return
+        vistos = getattr(self, "_radar_hosts_vistos", None)
+        if vistos is None:
+            vistos = self._radar_hosts_vistos = self._radar_carregar_hosts()
+        anteriores = set(vistos)
+        agora = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        mudou = False
+        novos = []
+        for h in hosts:
+            ident = str(h.get("mac") or h.get("ip") or "")
+            if not ident:
+                continue
+            nome = str(h.get("nome") or "")
+            if ident in vistos:
+                if nome and vistos[ident].get("nome") != nome:
+                    vistos[ident]["nome"] = nome
+                    mudou = True
+            else:
+                vistos[ident] = {"nome": nome, "primeiro": agora}
+                mudou = True
+                if anteriores:  # primeira carga = linha de base silenciosa
+                    novos.append(ident)
+        if mudou:
+            self._radar_salvar_hosts()
+        for ident in novos[:5]:
+            nome = vistos[ident].get("nome") or ""
+            self._radar_notificar("New host on the network: %s%s"
+                                  % (ident, (" (%s)" % nome) if nome else ""))
+        if len(novos) > 5:
+            self._radar_notificar("%d more new hosts on the network" % (len(novos) - 5))
+        if novos:
+            self._radar_status("%d new host(s) on the network" % len(novos))
+
     def _radar_pins_path(self):
         return Path.home() / ".config" / "spook" / "radar_pins.json"
 
@@ -1394,6 +1526,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_wins = []
         self._radar_pins = self._radar_carregar_pins()
         self._radar_som_mudo = self._radar_carregar_som()
+        self._radar_hosts_vistos = self._radar_carregar_hosts()
+        self._radar_triagem = self._radar_carregar_triagem()
         self._radar_criticos = None
         u = self._radar_u
 
@@ -1555,6 +1689,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         findings_lb = Gtk.ListBox()
         findings_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
         findings_lb.add_css_class("radar-list")
+        findings_lb.connect("row-activated", lambda _lb, row: self._radar_abrir_finding(
+            ((self._radar_u or {}).get("finding_itens") or [None] * (row.get_index() + 1))[row.get_index()]))
         findings_lb.set_hexpand(True)
         findings_lb.set_size_request(540, -1)
         findings_lb.connect("row-activated", lambda _lb, row: self._radar_ativar_finding(row))
@@ -1923,6 +2059,9 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_criticos = _sig
         if _prev_crit is not None:
             for _sev, _tit, _alvo in sorted(_sig - _prev_crit):
+                _f = {"sev": _sev, "titulo": _tit, "alvo": _alvo}
+                if self._radar_estado_finding(_f) != "novo":
+                    continue  # ja triado: nao repete o alerta
                 self._radar_notificar(f"New {_sev_en.get(_sev, _sev)} finding: {_tit} — {_alvo}")
         self._radar_hist_data = resumo.get("historico") or []
         t = resumo.get("totais") or {}
@@ -1950,6 +2089,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_reconstruir_reports(reports or {})
         self._radar_reconstruir_pins()
         self._radar_render_agendados()
+        self._radar_vigiar_hosts(resumo)
         self._radar_reconstruir_barras(u["perfis_box"], resumo.get("perfis") or [], "nome")
         self._radar_reconstruir_barras(u["serv_box"], resumo.get("top_portas") or [], "servico")
         u["hist_area"].queue_draw()
@@ -2032,12 +2172,15 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         _q = (st.get("q") or "").strip().lower()
         if _q:
             lista = [f for f in lista if _q in ((f.get("titulo", "") + " " + f.get("alvo", "") + " " + f.get("detalhe", "")).lower())]
+        u["finding_itens"] = lista
         for f in lista:
             cor = self._RADAR_CORES_SEV.get(f.get("sev", ""), "#90A4AE")
             pill = '<span foreground="%s"><b>[%s]</b></span>' % (
                 cor, GLib.markup_escape_text(str({"Crítico": "Critical", "Alto": "High", "Médio": "Medium", "Baixo": "Low", "Info": "Info"}.get(f.get("sev", ""), f.get("sev", "?"))), -1))
-            txt = "%s <b>%s</b> — %s: %s" % (
-                pill, GLib.markup_escape_text(str(f.get("titulo", "")), -1),
+            rot_est, cor_est = self._RADAR_TRIAGEM.get(self._radar_estado_finding(f), ("NEW", "#5CE1E6"))
+            estado_tag = '<span foreground="%s">[%s]</span>' % (cor_est, rot_est)
+            txt = "%s %s <b>%s</b> — %s: %s" % (
+                pill, estado_tag, GLib.markup_escape_text(str(f.get("titulo", "")), -1),
                 GLib.markup_escape_text(str(f.get("alvo", "")), -1),
                 GLib.markup_escape_text(str(f.get("detalhe", "")), -1))
             row = Gtk.ListBoxRow()
