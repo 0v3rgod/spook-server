@@ -1376,6 +1376,50 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 "SENSITIVE port" if sens else "New port", porta, host,
                 (" (%s)" % nome) if nome else ""))
 
+    def _radar_tags_path(self):
+        return Path.home() / ".config" / "spook" / "radar_hosts_tags.json"
+
+    def _radar_carregar_tags(self):
+        try:
+            dados = json.loads(self._radar_tags_path().read_text(encoding="utf-8"))
+            if isinstance(dados, dict):
+                return {str(k): [str(t) for t in v]
+                        for k, v in dados.items() if isinstance(v, list)}
+        except Exception:
+            pass
+        return {}
+
+    def _radar_salvar_tags(self):
+        self._radar_gravar_json(self._radar_tags_path(), getattr(self, "_radar_tags", {}) or {})
+
+    def _radar_tags_do(self, ip):
+        return list((getattr(self, "_radar_tags", {}) or {}).get(str(ip)) or [])
+
+    def _radar_add_tag(self, ip, tag):
+        tag = (tag or "").strip()[:30]
+        if not tag:
+            return False
+        tags = getattr(self, "_radar_tags", None)
+        if tags is None:
+            tags = self._radar_tags = {}
+        atual = tags.setdefault(str(ip), [])
+        if tag in atual:
+            return False
+        atual.append(tag)
+        self._radar_salvar_tags()
+        return True
+
+    def _radar_del_tag(self, ip, tag):
+        tags = getattr(self, "_radar_tags", {}) or {}
+        atual = tags.get(str(ip)) or []
+        if tag not in atual:
+            return False
+        atual.remove(tag)
+        if not atual:
+            tags.pop(str(ip), None)
+        self._radar_salvar_tags()
+        return True
+
     def _radar_hosts_path(self):
         return Path.home() / ".config" / "spook" / "radar_hosts_vistos.json"
 
@@ -1585,6 +1629,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         self._radar_som_mudo = self._radar_carregar_som()
         self._radar_hosts_vistos = self._radar_carregar_hosts()
         self._radar_portas_vistos = self._radar_carregar_portas()
+        self._radar_tags = self._radar_carregar_tags()
         self._radar_triagem = self._radar_carregar_triagem()
         self._radar_criticos = None
         u = self._radar_u
@@ -2457,6 +2502,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             ip_m = '<span font_family="monospace"><b>%s</b></span>' % GLib.markup_escape_text(ip_txt, -1)
             if h.get("nome"):
                 ip_m += ' <span color="#7C8A99">(%s)</span>' % GLib.markup_escape_text(str(h["nome"]), -1)
+            _tags_h = self._radar_tags_do(ip_txt)
+            if _tags_h:
+                ip_m += ' <span color="#FFC400">%s</span>' % GLib.markup_escape_text(
+                    " ".join("#" + t for t in _tags_h[:3]), -1)
             if h.get("sem_scan"):
                 ip_m += ' <span color="#90A4AE"><i>no scan</i></span>'
             portas = " · ".join(f"{p.get('porta')}/{p.get('proto')} {p.get('servico', '')}"
@@ -2633,6 +2682,47 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                                    f"Scans involving: {d.get('scans', 0)}", xalign=0, wrap=True)
         meta.add_css_class("spook-note")
         box.append(meta)
+        rot_tags = Gtk.Label(label="TAGS", xalign=0)
+        rot_tags.add_css_class("spook-card-title")
+        box.append(rot_tags)
+        tags_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        entry_tag = Gtk.Entry()
+        entry_tag.set_placeholder_text("e.g.: router, my phone, critical")
+        entry_tag.set_size_request(220, -1)
+        btn_tag = Gtk.Button(label="Add tag")
+        btn_tag.add_css_class("radar-btn")
+
+        def _render_tags():
+            self._clear(tags_box)
+            atuais = self._radar_tags_do(ip)
+            if not atuais:
+                tags_box.append(Gtk.Label(label="no tags", xalign=0))
+                return
+            for t in atuais:
+                b = Gtk.Button(label=f"{t} ×")
+                b.add_css_class("radar-btn")
+                b.connect("clicked", lambda _b, tt=t: _remover_tag(tt))
+                tags_box.append(b)
+
+        def _remover_tag(t):
+            self._radar_del_tag(ip, t)
+            _render_tags()
+            self._radar_refresh()
+
+        def _adicionar_tag(_b=None):
+            if self._radar_add_tag(ip, entry_tag.get_text()):
+                entry_tag.set_text("")
+                _render_tags()
+                self._radar_refresh()
+
+        btn_tag.connect("clicked", _adicionar_tag)
+        entry_tag.connect("activate", _adicionar_tag)
+        linha_tags = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        linha_tags.append(entry_tag)
+        linha_tags.append(btn_tag)
+        _render_tags()
+        box.append(tags_box)
+        box.append(linha_tags)
         rot_scan = Gtk.Label(label="SCAN THIS HOST", xalign=0)
         rot_scan.add_css_class("spook-card-title")
         box.append(rot_scan)
