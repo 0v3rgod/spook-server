@@ -1919,6 +1919,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             b.add_css_class("radar-btn")
             b.connect("clicked", lambda _b, t=tipo: self._radar_export(t))
             exp_box.append(b)
+        b_md = Gtk.Button(label="Investigation MD")
+        b_md.add_css_class("radar-btn")
+        b_md.connect("clicked", lambda _b: self._radar_exportar_investigacao())
+        exp_box.append(b_md)
         hub_lbl = Gtk.Label(label="", xalign=0, wrap=True)
         hub_lbl.add_css_class("spook-note")
         hub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -3018,6 +3022,71 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 GLib.idle_add(self._radar_def_status, f"Failed to export CSV: {e}")
 
         threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_exportar_investigacao(self):
+        invs = ((getattr(self, "_radar_summary", None) or {}).get("investigacoes") or [])
+        atual = (self._radar_state or {}).get("inv") or ""
+        if atual:
+            self._radar_gerar_md(atual)
+            return
+        if not invs:
+            self._radar_status("No investigations to export.")
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label="Export which investigation as Markdown?", xalign=0))
+        for inv in invs[:30]:
+            nome = str(inv.get("nome") or "") if isinstance(inv, dict) else str(inv)
+            if not nome:
+                continue
+            b = Gtk.Button(label=nome)
+            b.add_css_class("radar-btn")
+            b.connect("clicked", lambda _b, n=nome: self._radar_gerar_md(n))
+            box.append(b)
+        self._radar_janela("RADAR — export investigation", self._scroll(box), 520, 420)
+
+    def _radar_gerar_md(self, inv):
+        self._radar_status(f"Building Markdown for {inv}…")
+
+        def _busca():
+            try:
+                qs = urllib.parse.urlencode({"investigation": inv, "limite": 100, "offset": 0})
+                reports = self._radar_get_json("api/reports?" + qs)
+                blocos = []
+                for r in (reports.get("itens") or [])[:50]:
+                    base = r.get("base") or ""
+                    try:
+                        d = self._radar_get_json("api/report?base=" + urllib.parse.quote(str(base)))
+                        texto = str(d.get("texto") or "")
+                    except Exception as e:
+                        texto = f"(failed to fetch report: {e})"
+                    blocos.append((r, texto))
+            except Exception as e:
+                GLib.idle_add(self._radar_status, f"Export failed: {e}")
+                return
+            GLib.idle_add(self._radar_gravar_md, inv, blocos)
+
+        threading.Thread(target=_busca, daemon=True).start()
+
+    def _radar_gravar_md(self, inv, blocos):
+        linhas = [f"# Investigation: {inv}", "",
+                  f"Generated: {datetime.datetime.now():%Y-%m-%d %H:%M}",
+                  f"Reports: {len(blocos)}", ""]
+        for r, texto in blocos:
+            linhas += [f"## {r.get('perfil') or '?'} · {r.get('alvo') or '?'} · {r.get('data') or ''}", "",
+                       f"- Base: `{r.get('base') or ''}`"]
+            if r.get("host"):
+                linhas.append(f"- Host: {r['host']}")
+            linhas += ["", "```", (texto or "").strip()[:60000], "```", ""]
+        seguro = "".join(c if (c.isalnum() or c in "-_") else "_" for c in str(inv))[:50] or "investigacao"
+        destino = (Path.home() / "Documents" / "spook" /
+                   f"investigacao_{seguro}_{datetime.datetime.now():%Y%m%d-%H%M%S}.md")
+        try:
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_text("\n".join(linhas), encoding="utf-8")
+            self._radar_status(f"Markdown saved to {destino}")
+        except Exception as e:
+            self._radar_status(f"Failed to save Markdown: {e}")
+        return False
 
     def _radar_ir_para(self, widget):
         if widget is None:
