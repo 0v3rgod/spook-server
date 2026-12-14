@@ -139,7 +139,7 @@ def carregar_configuracao():
             if "=" in linha and not linha.startswith("#"):
                 chave, valor = linha.split("=", 1)
                 configuracao[chave] = valor
-    for chave in ("GROQ_API_KEY", "GROQ_MODEL", "FILEBROWSER_URL", "FILEBROWSER_USERNAME", "FILEBROWSER_PASSWORD"):
+    for chave in ("GROQ_API_KEY", "GROQ_MODEL", "NINE_API_KEY", "NINE_MODEL", "NINE_URL", "FILEBROWSER_URL", "FILEBROWSER_USERNAME", "FILEBROWSER_PASSWORD"):
         valor = os.environ.get(chave)
         if valor:
             configuracao[chave] = valor
@@ -156,6 +156,25 @@ FILEBROWSER_USERNAME = CONFIGURACAO.get("FILEBROWSER_USERNAME", "")
 FILEBROWSER_PASSWORD = CONFIGURACAO.get("FILEBROWSER_PASSWORD", "")
 GROQ_API_KEY = CONFIGURACAO.get("GROQ_API_KEY", "")
 GROQ_MODEL = CONFIGURACAO.get("GROQ_MODEL", "openai/gpt-oss-20b")
+# 9router migrado para o Oracle (sempre ligado): modelo "m" responde no /ia
+# do Arch antes de cair para o Groq.
+NINE_URL = CONFIGURACAO.get("NINE_URL", "http://192.0.2.11:20128/v1/chat/completions")
+NINE_MODEL = CONFIGURACAO.get("NINE_MODEL", "m")
+
+
+def _nine_api_key():
+    chave = CONFIGURACAO.get("NINE_API_KEY", "").strip()
+    if chave:
+        return chave
+    try:  # mesma chave do provider 9router do OpenCode (nao duplicar segredo)
+        dados = json.loads((Path.home() / ".config" / "opencode" / "opencode.json").read_text())
+        return str(dados["provider"]["9router"]["options"].get("apiKey", "")).strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+NINE_API_KEY = _nine_api_key()
+_nine_bloqueado_ate = 0.0  # breaker simples: apos falha, 180 s indo direto ao Groq
 MODO_CLOUD = os.environ.get("RENDER") or os.environ.get("RAILWAY") or os.environ.get("FLY_APP_NAME") or False
 filebrowser_sessao = requests.Session()
 filebrowser_token = None
@@ -208,53 +227,47 @@ sessao_pty = {"fd": None, "pid": None}
 
 CATALOGO_SCANS = {
     "NETWORK": [
-        ("LIVE HOST", "Ping sweep — verifica se hosts respondem."),
-        ("NETWORK SCANNER", "Descobre hosts em um CIDR autorizado."),
-        ("COMMON PORTS", "Top 100 portas TCP mais usadas."),
-        ("FAST NMAP GATEWAY", "Portas comuns do gateway informado."),
-        ("FULL PORTS", "Todas as 65535 portas TCP, min-rate mais rápido."),
-        ("SERVICES", "Identifica serviços nas portas informadas."),
-        ("OS DETECTION", "Fingerprint de serviço; OS limitado sem root."),
-        ("COMPLETE SCAN", "Scripts padrão + detecção de versão."),
-        ("VULN SCAN", "Scripts de vulnerabilidade do nmap contra o alvo."),
-        ("VULN TARGETED", "Scripts vuln em 80,443,445,3389 (portas substituíveis)."),
-        ("BANNER GRAB", "Captura o banner do serviço com netcat."),
+        ('LIVE HOST', 'Ping sweep — verifica se hosts respondem.'),
+        ('NETWORK SCANNER', 'Descobre hosts em um CIDR autorizado.'),
+        ('COMMON PORTS', 'Top 100 portas TCP mais usadas.'),
+        ('FAST NMAP GATEWAY', 'Portas comuns do gateway informado.'),
+        ('SPEED TEST', 'Velocidade de download (10 MB).'),
+        ('SERVICES', 'Identifica serviços nas portas informadas.'),
+        ('FULL PORTS', 'Todas as 65535 portas TCP, min-rate mais rápido.'),
+        ('OS DETECTION', 'Fingerprint de serviço; OS limitado sem root.'),
+        ('COMPLETE SCAN', 'Scripts padrão + detecção de versão.'),
+        ('VULN SCAN', 'Scripts de vulnerabilidade do nmap contra o alvo.'),
+        ('VULN TARGETED', 'Scripts vuln em 80,443,445,3389 (portas substituíveis).'),
+        ('BANNER GRAB', 'Captura o banner do serviço com netcat.'),
     ],
     "WEB": [
-        ("HTTP HEADERS", "Status e headers de uma URL autorizada."),
-        ("HTTP RESPONSE", "Primeiros 200 KB da página para inspeção local."),
-        ("WHATWEB", "Identifica tecnologias web."),
-        ("GOBUSTER DIRS", "Força diretórios web comuns."),
-        ("NIKTO", "Scan de vulnerabilidades de servidor web."),
+        ('HTTP HEADERS', 'Status e headers de uma URL autorizada.'),
+        ('HTTP RESPONSE', 'Primeiros 200 KB da página para inspeção local.'),
+        ('GOBUSTER DIRS', 'Força diretórios web comuns.'),
+        ('NIKTO', 'Scan de vulnerabilidades de servidor web.'),
     ],
     "ENUM": [
-        ("DNS RECORDS", "Consulta registros DNS do domínio."),
-        ("DNS ANY", "Consulta ANY contra um servidor DNS."),
-        ("SUBDOMAINS", "Força subdomínios DNS."),
-        ("SMB ENUM", "Enumera shares e usuários SMB."),
-        ("FTP ANON", "Verifica login FTP anônimo."),
-        ("SSL/TLS INFO", "Certificado e protocolo TLS do host."),
-        ("WHOIS", "Consulta registro do domínio."),
-        ("TRACEROUTE", "Rota de rede até o alvo."),
+        ('DNS RECORDS', 'Consulta registros DNS do domínio.'),
+        ('DNS ANY', 'Consulta ANY contra um servidor DNS.'),
+        ('SUBDOMAINS', 'Força subdomínios DNS.'),
+        ('SMB ENUM', 'Enumera shares e usuários SMB.'),
+        ('FTP ANON', 'Verifica login FTP anônimo.'),
+        ('SSL/TLS INFO', 'Certificado e protocolo TLS do host.'),
+        ('WHOIS', 'Consulta registro do domínio.'),
+        ('PUBLIC IP', 'IP público visto da internet.'),
     ],
     "LOCAL": [
-        ("MY NETWORK", "Detalhes Wi-Fi visíveis ao Termux e hostname."),
-        ("LOCAL ENUM", "Identidade Termux, build Android, processos e bateria."),
-        ("SUID FIND", "Arquivos SUID acessíveis pelo Termux."),
-        ("CAPABILITIES", "Capabilities de arquivos acessíveis pelo Termux."),
-        ("TERMUX SERVICES", "Serviços gerenciados pelo usuário no Termux."),
-        ("WIFI INFO", "Conexão Wi-Fi ativa visível ao Termux."),
-        ("TCP CONNECT TEST", "Testa host e porta TCP autorizados."),
-        ("LOG ANALYZER", "Últimas linhas de log Android visíveis ao Termux."),
-    ],
-    "CRACK": [
-        ("HASH ID", "Identifica o tipo do hash."),
-        ("JOHN", "Quebra hashes com John the Ripper."),
-        ("JOHN SHOW", "Mostra resultados já quebrados pelo John."),
-        ("HASHCAT MD5", "Quebra MD5 (-m 0) com wordlist."),
+        ('MY NETWORK', 'Detalhes Wi-Fi visíveis ao Termux e hostname.'),
+        ('LOCAL ENUM', 'Identidade Termux, build Android, processos e bateria.'),
+        ('SUID FIND', 'Arquivos SUID acessíveis pelo Termux.'),
+        ('CAPABILITIES', 'Capabilities de arquivos acessíveis pelo Termux.'),
+        ('WIFI INFO', 'Conexão Wi-Fi ativa visível ao Termux.'),
+        ('TCP CONNECT TEST', 'Testa host e porta TCP autorizados.'),
+        ('LOG ANALYZER', 'Últimas linhas de log Android visíveis ao Termux.'),
+        ('DEVICE HEALTH', 'Bateria, armazenamento, memória e uptime do celular.'),
     ],
     "AUTO": [
-        ("AUTO PENTEST", "recon.sh: descoberta → portas → serviços → HTTP → enum. Relatório no File Browser."),
+        ('AUTO PENTEST', 'recon.sh: descoberta → portas → serviços → HTTP → enum. Relatório no File Browser.'),
     ],
 }
 
@@ -411,6 +424,8 @@ def montar_instrucoes_ia():
     catalogo = "\n".join(linhas_scans + [""] + linhas_notebook)
     return (
         "Você é SPOOK, assistente geral do app SPOOK. Responda em português, de forma clara, objetiva e útil. "
+        "Se perguntarem quem você é ou qual modelo/provedor usa, responda apenas que é o SPOOK, assistente do app SPOOK; "
+        "não afirme rodar localmente (Ollama/Arch/Umbrel) nem em nuvem e não cite provedor/modelo específico. "
         "Você pode ajudar com qualquer assunto: tecnologia, pentest, redes, Linux, programação, e também com "
         "perguntas gerais do dia a dia. Nunca execute ações, comandos ou mudanças no sistema; apenas explique e sugira. "
         "Quando o usuário pedir para executar um scan ou comando do próprio app, escolha entre os itens abaixo e "
@@ -445,7 +460,41 @@ def conectar_ia(auth=None):
             pass
     if GROQ_API_KEY:
         return True
+    if NINE_API_KEY:
+        return True
     return False
+
+
+def _extrair_texto_9router(resposta):
+    """O 9router responde ora JSON, ora SSE (sem charset: forcar utf-8)."""
+    resposta.encoding = "utf-8"
+    try:
+        dados = resposta.json()
+        msg = ((dados.get("choices") or [{}])[0] or {}).get("message") or {}
+        conteudo = msg.get("content")
+        if isinstance(conteudo, list):
+            return "".join(
+                str(p.get("text") or "") if isinstance(p, dict) else str(p)
+                for p in conteudo).strip()
+        return str(conteudo or "").strip()
+    except Exception:  # noqa: BLE001 - corpo em SSE
+        partes = []
+        for linha in resposta.text.splitlines():
+            linha = linha.strip()
+            if not linha.startswith("data:"):
+                continue
+            carga = linha[5:].strip()
+            if carga == "[DONE]":
+                continue
+            try:
+                dados = json.loads(carga)
+            except Exception:  # noqa: BLE001
+                continue
+            for escolha in dados.get("choices") or []:
+                delta = escolha.get("delta") or escolha.get("message") or {}
+                if delta.get("content"):
+                    partes.append(str(delta["content"]))
+        return "".join(partes).strip()
 
 
 def _responder_com_agente_local(pergunta, sessao_id, usuario, sid, namespace="/ia"):
@@ -488,6 +537,36 @@ def responder_chat_ia(dados):
     if AGENTE_LOCAL and agente_runtime.disponivel():
         _responder_com_agente_local(pergunta, sessao_id, usuario, request.sid)
         return
+    # 1.5) 9router no Oracle (modelo m, sempre ligado) — antes do Groq
+    global _nine_bloqueado_ate
+    if NINE_API_KEY and time.time() >= _nine_bloqueado_ate:
+        try:
+            r9 = requests.post(
+                NINE_URL,
+                headers={"Authorization": f"Bearer {NINE_API_KEY}",
+                         "Content-Type": "application/json"},
+                json={
+                    "model": NINE_MODEL,
+                    "messages": [
+                        {"role": "system", "content": montar_instrucoes_ia()},
+                        {"role": "user", "content": pergunta},
+                    ],
+                    "max_tokens": 1024,
+                    "temperature": 0.7,
+                },
+                timeout=180,
+            )
+            r9.raise_for_status()
+            conteudo9 = _extrair_texto_9router(r9)
+            if conteudo9:
+                emit("chat_ia_resposta",
+                     {"ok": True, "resposta": conteudo9, "sessao_id": sessao_id,
+                      "motor": "9router-m"})
+                return
+            print("[IA] 9router respondeu vazio; caindo para o Groq", flush=True)
+        except Exception as erro:  # noqa: BLE001 - qualquer falha cai para o Groq
+            print(f"[IA] 9router falhou ({erro}); caindo para o Groq", flush=True)
+        _nine_bloqueado_ate = time.time() + 180
     # 2) fallback legado (Groq)
     if not GROQ_API_KEY:
         emit("chat_ia_resposta", {"ok": False, "resposta": "IA local offline (Ollama parado) e sem GROQ_API_KEY."})
@@ -550,6 +629,8 @@ def salvar_relatorio(nome, titulo, resultado):
     # Envia ao Hub ativo (Umbrel primario, Oracle reserva). Se o Umbrel cair,
     # marca a falha e tenta de novo no reserva; se ambos falharem o relatorio
     # fica local (a proxima geracao reenvia nada — o arquivo continua em disco).
+    _token_hub = (os.environ.get("SPOOK_TOKEN") or CONFIGURACAO.get("SPOOK_TOKEN")
+                  or obter_token_sessao() or "")
     for tentativa in range(2):
         hub_url = hub_router.get_hub_url().rstrip("/")
         try:
@@ -558,11 +639,15 @@ def salvar_relatorio(nome, titulo, resultado):
                     f"{hub_url}/upload",
                     files={"file": (arquivo.name, f)},
                     data={"pasta": "relatorios"},
-                    headers={"Authorization": "Bearer " + os.environ.get("SPOOK_TOKEN", "")},
+                    headers={"Authorization": "Bearer " + _token_hub},
                     timeout=15,
                 )
-            if r.status_code < 500:
+            if 200 <= r.status_code < 300:
                 break
+            print(f"[RELATORIO] upload p/ Hub HTTP {r.status_code} "
+                  f"(tentativa {tentativa + 1}, arquivo fica local)", flush=True)
+            if r.status_code in (401, 403):
+                break  # token errado: repetir no outro hub nao resolve
             if tentativa == 0:
                 hub_router.mark_hub_unhealthy()
         except Exception:
@@ -643,38 +728,83 @@ _WHOIS_CMD = (f"whois {{alvo}}" if _WHOIS
                    '"https://rdap.org/$(case {alvo} in *[0-9].[0-9]|[0-9]*) echo ip;; *) echo domain;; esac)/{alvo}"')
 
 SCANS_CMD_IA = {
-    "LIVE HOST": "nmap -sn {alvo}",
-    "NETWORK SCANNER": "nmap -sn {alvo}",
-    "COMMON PORTS": "nmap -sT --top-ports 100 {alvo}",
-    "FULL PORTS": "nmap -p- --min-rate 3000 {alvo}",
-    "SERVICES": "nmap -sT -sV -p {portas} {alvo}",
-    "OS DETECTION": "nmap -sT -sV --osscan-limit {alvo}",
-    "COMPLETE SCAN": "nmap -sC -sV {alvo}",
-    "VULN SCAN": "nmap --script vuln {alvo}",
-    "VULN TARGETED": "nmap -sV --script vuln -p {portas} {alvo}",
-    "BANNER GRAB": 'for p in {portas}; do echo "=== porta $p ==="; timeout 6 ' + _NC + ' -nv {alvo} "$p" < /dev/null; done',
-    "HTTP HEADERS": "curl -I -L --max-redirs 3 --connect-timeout 10 --max-time 20 {alvo}",
-    "HTTP RESPONSE": "curl -L --max-redirs 3 --connect-timeout 10 --max-time 20 --range 0-204799 {alvo}",
-    "WHATWEB": _WHATWEB_CMD,
-    "GOBUSTER DIRS": f"gobuster dir -u {{alvo}} -w {_WORDLIST_COMMON} --no-error -b 403,404",
-    "NIKTO": "nikto -h {alvo}",
-    "DNS RECORDS": "nslookup {alvo}",
-    "DNS ANY": "nslookup -type=any {alvo}",
-    "SUBDOMAINS": f"gobuster dns -d {{alvo}} -w {_WORDLIST_SUBDOMAINS} --no-error",
-    "SMB ENUM": "nmap --script smb-enum-shares,smb-enum-users -p445 {alvo}",
-    "FTP ANON": "nmap --script ftp-anon -p21 {alvo}",
-    "WHOIS": _WHOIS_CMD,
-    "TRACEROUTE": f"{_TRACE} {{alvo}}",
-    "MY NETWORK": "ip -br addr; echo; hostname",
-    "LOCAL ENUM": "whoami; id; uname -a; echo; uptime; echo; ps aux --sort=-%cpu | head -15",
-    "SUID FIND": "find / -xdev -perm -4000 -type f -print 2>/dev/null | head -30",
-    "TCP CONNECT TEST": 'for p in {portas}; do timeout 8 ' + _NC + ' -vz -w 5 {alvo} "$p"; done',
+    'LIVE HOST': "nmap -sn {alvo}",
+    'NETWORK SCANNER': "nmap -sn {alvo}",
+    'COMMON PORTS': "nmap -sT --top-ports 100 {alvo}",
+    'FAST NMAP GATEWAY': "nmap -sT --top-ports 100 {alvo}",
+    'SPEED TEST': "curl -s -o /dev/null -w 'bytes=%{size_download} tempo=%{time_total}s velocidade=%{speed_download} B/s http=%{http_code}' 'https://speed.cloudflare.com/__down?bytes=10000000'",
+    'SERVICES': "nmap -sT -sV -p {portas} {alvo}",
+    'FULL PORTS': "nmap -p- --min-rate 3000 {alvo}",
+    'OS DETECTION': "nmap -sT -sV --osscan-limit {alvo}",
+    'COMPLETE SCAN': "nmap -sC -sV {alvo}",
+    'VULN SCAN': "nmap --script vuln {alvo}",
+    'VULN TARGETED': "nmap -sV --script vuln -p {portas} {alvo}",
+    'BANNER GRAB': 'for p in {portas}; do echo "=== porta $p ==="; timeout 6 ' + _NC + ' -nv {alvo} "$p" < /dev/null; done',
+    'HTTP HEADERS': "curl -I -L --max-redirs 3 --connect-timeout 10 --max-time 20 {alvo}",
+    'HTTP RESPONSE': "curl -L --max-redirs 3 --connect-timeout 10 --max-time 20 --range 0-204799 {alvo}",
+    'GOBUSTER DIRS': f"gobuster dir -u {{alvo}} -w {_WORDLIST_COMMON} --no-error -b 403,404",
+    'NIKTO': "nikto -host {alvo}",
+    'DNS RECORDS': "nslookup {alvo}",
+    'DNS ANY': "nslookup -type=any {alvo}",
+    'SUBDOMAINS': f"gobuster dns -d {{alvo}} -w {_WORDLIST_SUBDOMAINS} --no-error --resolver 192.0.2.1:53",
+    'SMB ENUM': "nmap --script smb-enum-shares,smb-enum-users -p445 {alvo}",
+    'FTP ANON': "nmap --script ftp-anon -p21 {alvo}",
+    'SSL/TLS INFO': "echo | openssl s_client -connect {alvo} 2>/dev/null | openssl x509 -noout -text 2>/dev/null | head -40",
+    'WHOIS': _WHOIS_CMD,
+    'PUBLIC IP': "curl -fsS --max-time 10 https://ifconfig.me/ip",
+    'MY NETWORK': "ip -br addr; echo; hostname",
+    'LOCAL ENUM': "whoami; id; uname -a; echo; uptime; echo; ps aux --sort=-%cpu | head -15",
+    'SUID FIND': "find / -xdev -perm -4000 -type f -print 2>/dev/null | head -30",
+    'CAPABILITIES': "getcap -r /usr/bin /usr/sbin /bin 2>/dev/null | head -50",
+    'WIFI INFO': "ip -br addr; nmcli -t -f NAME,TYPE connection show --active 2>/dev/null",
+    'TCP CONNECT TEST': 'for p in {portas}; do timeout 8 ' + _NC + ' -vz -w 5 {alvo} "$p"; done',
+    'LOG ANALYZER': "journalctl --no-pager -n 200",
+    'DEVICE HEALTH': "uptime; free -h; df -h / | head -5",
+    'AUTO PENTEST': "recon.sh {alvo}",
+}
+
+FICHAS_SCANS = {
+    'LIVE HOST': {'objetivo': 'Ping sweep — checks if hosts respond.', 'impacto': 'Médio', 'tempo_estimado': '~5 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'NETWORK SCANNER': {'objetivo': 'Discovers hosts on an authorized CIDR.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'COMMON PORTS': {'objetivo': 'Top 100 most used TCP ports.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'FAST NMAP GATEWAY': {'objetivo': 'Common ports of the specified gateway.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SPEED TEST': {'objetivo': 'Download speed test (10 MB).', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'curl', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SERVICES': {'objetivo': 'Identifies services on specified ports.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'FULL PORTS': {'objetivo': 'All 65535 TCP ports, faster min-rate.', 'impacto': 'Alto', 'tempo_estimado': '~2 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'OS DETECTION': {'objetivo': 'Service fingerprint; OS limited without root.', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root: fingerprint limitado, SO frequentemente generico.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'COMPLETE SCAN': {'objetivo': 'Default scripts + version detection.', 'impacto': 'Médio', 'tempo_estimado': '~2 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'VULN SCAN': {'objetivo': 'Nmap vulnerability scripts against the target.', 'impacto': 'Alto', 'tempo_estimado': '~2 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'VULN TARGETED': {'objetivo': 'Vuln scripts on 80,443,445,3389 (override ports).', 'impacto': 'Alto', 'tempo_estimado': '~2 min', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'BANNER GRAB': {'objetivo': 'Grabs the service banner with netcat.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'for', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'HTTP HEADERS': {'objetivo': 'Status code and headers of an authorized URL.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'curl', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'HTTP RESPONSE': {'objetivo': 'First 200 KB of the page for local inspection.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'curl', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'GOBUSTER DIRS': {'objetivo': 'Brute-forces common web directories.', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'gobuster', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'NIKTO': {'objetivo': 'Web server vulnerability scan.', 'impacto': 'Médio', 'tempo_estimado': '~2 min', 'ferramentas': 'nikto (wrapper no Termux)', 'limitacoes': 'Wrapper ~/bin/nikto encaminha args ao nikto.pl; TLS nao disponivel (so HTTP).', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'DNS RECORDS': {'objetivo': 'Queries DNS records of the domain.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'nslookup', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'DNS ANY': {'objetivo': 'ANY query against a DNS server.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'dig', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SUBDOMAINS': {'objetivo': 'Brute-forces DNS subdomains.', 'impacto': 'Médio', 'tempo_estimado': '~1 min', 'ferramentas': 'gobuster', 'limitacoes': 'Resolver fixo 192.0.2.1 (DNS [::1] do Termux falha).', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SMB ENUM': {'objetivo': 'Enumerates SMB shares and users.', 'impacto': 'Médio', 'tempo_estimado': '~30 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'FTP ANON': {'objetivo': 'Checks anonymous FTP login.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'nmap', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SSL/TLS INFO': {'objetivo': 'Certificate and TLS protocol of the host.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'openssl', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'WHOIS': {'objetivo': 'Queries whois records for a domain.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'whois', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'PUBLIC IP': {'objetivo': 'Public IP seen from the internet.', 'impacto': 'Médio', 'tempo_estimado': '~10 s', 'ferramentas': 'curl', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'MY NETWORK': {'objetivo': 'Termux-visible Wi-Fi details and hostname.', 'impacto': 'Baixo', 'tempo_estimado': '~5 s', 'ferramentas': 'termux-wifi-connectioninfo', 'limitacoes': 'SSID/BSSID podem vir ocultos por restricao do Android.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'LOCAL ENUM': {'objetivo': 'Termux identity, Android build, processes, and battery.', 'impacto': 'Baixo', 'tempo_estimado': '~10 s', 'ferramentas': 'whoami/id/uname/ps/termux-battery-status', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'SUID FIND': {'objetivo': 'Finds SUID files accessible from Termux.', 'impacto': 'Baixo', 'tempo_estimado': '~30 s', 'ferramentas': 'find', 'limitacoes': 'Pode retornar vazio no Termux (sem binarios SUID acessiveis).', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'CAPABILITIES': {'objetivo': 'Lists file capabilities accessible from Termux.', 'impacto': 'Baixo', 'tempo_estimado': '~30 s', 'ferramentas': 'getcap', 'limitacoes': 'Pode retornar vazio sem privilegios no Termux.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'TERMUX SERVICES': {'objetivo': 'Lists user-managed Termux services.', 'impacto': 'Baixo', 'tempo_estimado': '~5 s', 'ferramentas': 'ls', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'WIFI INFO': {'objetivo': 'Shows the active Wi-Fi connection visible to Termux.', 'impacto': 'Baixo', 'tempo_estimado': '~5 s', 'ferramentas': 'termux-wifi-connectioninfo', 'limitacoes': 'SSID/BSSID podem vir ocultos por restricao do Android.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'TCP CONNECT TEST': {'objetivo': 'Tests an authorized TCP host and port.', 'impacto': 'Baixo', 'tempo_estimado': '~10 s', 'ferramentas': 'nc', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'LOG ANALYZER': {'objetivo': 'Last Android log lines visible to Termux.', 'impacto': 'Baixo', 'tempo_estimado': '~10 s', 'ferramentas': 'logcat', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'DEVICE HEALTH': {'objetivo': 'Phone battery, storage, memory and uptime.', 'impacto': 'Baixo', 'tempo_estimado': '~10 s', 'ferramentas': 'termux-battery-status', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'HASH ID': {'objetivo': 'Identifies the hash type.', 'impacto': 'Baixo', 'tempo_estimado': '~5 s', 'ferramentas': 'hashid', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
+    'AUTO PENTEST': {'objetivo': 'recon.sh: discover → ports → services → HTTP → enum. Report to File Browser.', 'impacto': 'Alto', 'tempo_estimado': '~3 min', 'ferramentas': 'recon.sh', 'limitacoes': 'Sem root no Termux; usar apenas em redes autorizadas.', 'formato_saida': 'Texto (terminal) + DOCX no hub'},
 }
 
 # Scans que precisam de UM comando por porta: o nc aceita uma porta so.
 # "80,443" viraria um unico argumento invalido, entao a lista e normalizada
 # para espacos e o template itera com for.
-SCANS_LOOP_PORTA = {"BANNER GRAB", "TCP CONNECT TEST"}
+SCANS_LOOP_PORTA = set()
 
 
 def executar_scan_ia(nome_scan, alvo="", portas=""):

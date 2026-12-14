@@ -724,54 +724,48 @@ def _executar_tool_call(tool_call: dict, sessao_id: str) -> dict:
 
 
 CATALOGO_SCANS = {
-    'NETWORK': [
+    "NETWORK": [
         ('LIVE HOST', 'Ping sweep — verifica se hosts respondem.'),
         ('NETWORK SCANNER', 'Descobre hosts em um CIDR autorizado.'),
         ('COMMON PORTS', 'Top 100 portas TCP mais usadas.'),
         ('FAST NMAP GATEWAY', 'Portas comuns do gateway informado.'),
-        ('FULL PORTS', 'Todas as 65535 portas TCP, min-rate mais rapido.'),
-        ('SERVICES', 'Identifica servicos nas portas informadas.'),
-        ('OS DETECTION', 'Fingerprint de servico; OS limitado sem root.'),
-        ('COMPLETE SCAN', 'Scripts padrao + deteccao de versao.'),
+        ('SPEED TEST', 'Velocidade de download (10 MB).'),
+        ('SERVICES', 'Identifica serviços nas portas informadas.'),
+        ('FULL PORTS', 'Todas as 65535 portas TCP, min-rate mais rápido.'),
+        ('OS DETECTION', 'Fingerprint de serviço; OS limitado sem root.'),
+        ('COMPLETE SCAN', 'Scripts padrão + detecção de versão.'),
         ('VULN SCAN', 'Scripts de vulnerabilidade do nmap contra o alvo.'),
-        ('VULN TARGETED', 'Scripts vuln em 80,443,445,3389 (portas substituiveis).'),
-        ('BANNER GRAB', 'Captura o banner do servico com netcat.'),
+        ('VULN TARGETED', 'Scripts vuln em 80,443,445,3389 (portas substituíveis).'),
+        ('BANNER GRAB', 'Captura o banner do serviço com netcat.'),
     ],
-    'WEB': [
+    "WEB": [
         ('HTTP HEADERS', 'Status e headers de uma URL autorizada.'),
-        ('HTTP RESPONSE', 'Primeiros 200 KB da pagina para inspecao local.'),
-        ('WHATWEB', 'Identifica tecnologias web.'),
-        ('GOBUSTER DIRS', 'Forca diretorios web comuns.'),
+        ('HTTP RESPONSE', 'Primeiros 200 KB da página para inspeção local.'),
+        ('GOBUSTER DIRS', 'Força diretórios web comuns.'),
         ('NIKTO', 'Scan de vulnerabilidades de servidor web.'),
     ],
-    'ENUM': [
-        ('DNS RECORDS', 'Consulta registros DNS do dominio.'),
+    "ENUM": [
+        ('DNS RECORDS', 'Consulta registros DNS do domínio.'),
         ('DNS ANY', 'Consulta ANY contra um servidor DNS.'),
-        ('SUBDOMAINS', 'Forca subdominios DNS.'),
-        ('SMB ENUM', 'Enumera shares e usuarios SMB.'),
-        ('FTP ANON', 'Verifica login FTP anonimo.'),
+        ('SUBDOMAINS', 'Força subdomínios DNS.'),
+        ('SMB ENUM', 'Enumera shares e usuários SMB.'),
+        ('FTP ANON', 'Verifica login FTP anônimo.'),
         ('SSL/TLS INFO', 'Certificado e protocolo TLS do host.'),
-        ('WHOIS', 'Consulta registro do dominio.'),
-        ('TRACEROUTE', 'Rota de rede ate o alvo.'),
+        ('WHOIS', 'Consulta registro do domínio.'),
+        ('PUBLIC IP', 'IP público visto da internet.'),
     ],
-    'LOCAL': [
-        ('MY NETWORK', 'Detalhes Wi-Fi visiveis ao Termux e hostname.'),
+    "LOCAL": [
+        ('MY NETWORK', 'Detalhes Wi-Fi visíveis ao Termux e hostname.'),
         ('LOCAL ENUM', 'Identidade Termux, build Android, processos e bateria.'),
-        ('SUID FIND', 'Arquivos SUID acessiveis pelo Termux.'),
-        ('CAPABILITIES', 'Capabilities de arquivos acessiveis pelo Termux.'),
-        ('TERMUX SERVICES', 'Servicos gerenciados pelo usuario no Termux.'),
-        ('WIFI INFO', 'Conexao Wi-Fi ativa visivel ao Termux.'),
+        ('SUID FIND', 'Arquivos SUID acessíveis pelo Termux.'),
+        ('CAPABILITIES', 'Capabilities de arquivos acessíveis pelo Termux.'),
+        ('WIFI INFO', 'Conexão Wi-Fi ativa visível ao Termux.'),
         ('TCP CONNECT TEST', 'Testa host e porta TCP autorizados.'),
-        ('LOG ANALYZER', 'Ultimas linhas de log Android visiveis ao Termux.'),
+        ('LOG ANALYZER', 'Últimas linhas de log Android visíveis ao Termux.'),
+        ('DEVICE HEALTH', 'Bateria, armazenamento, memória e uptime do celular.'),
     ],
-    'CRACK': [
-        ('HASH ID', 'Identifica o tipo do hash.'),
-        ('JOHN', 'Quebra hashes com John the Ripper.'),
-        ('JOHN SHOW', 'Mostra resultados ja quebrados pelo John.'),
-        ('HASHCAT MD5', 'Quebra MD5 (-m 0) com wordlist.'),
-    ],
-    'AUTO': [
-        ('AUTO PENTEST', 'recon.sh: descoberta -> portas -> servicos -> HTTP -> enum. Relatorio no File Browser.'),
+    "AUTO": [
+        ('AUTO PENTEST', 'recon.sh: descoberta → portas → serviços → HTTP → enum. Relatório no File Browser.'),
     ],
 }
 

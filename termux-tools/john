@@ -1,0 +1,58 @@
+#!/data/data/com.termux/files/usr/bin/python
+# john (wrapper Termux): subconjunto Raw-MD5/Raw-SHA1 via dicionario, potfile ~/.john/john.pot
+import hashlib, os, sys
+args = sys.argv[1:]
+wordlist = ""; fmt = "Raw-MD5"; show = False; pot = None; alvo_arq = None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a.startswith("--wordlist="): wordlist = a.split("=", 1)[1]
+    elif a == "--wordlist" and i + 1 < len(args): i += 1; wordlist = args[i]
+    elif a.startswith("--format="): fmt = a.split("=", 1)[1]
+    elif a == "--format" and i + 1 < len(args): i += 1; fmt = args[i]
+    elif a.startswith("--pot="): pot = a.split("=", 1)[1]
+    elif a == "--show": show = True
+    elif not a.startswith("-"): alvo_arq = a
+    i += 1
+home = os.path.expanduser("~")
+pot = pot or os.path.join(home, ".john", "john.pot")
+os.makedirs(os.path.dirname(pot), exist_ok=True)
+algo_nome = fmt.lower().replace("raw-", "")
+if algo_nome not in ("md5", "sha1"):
+    print("john(wrapper): formato nao suportado: %s (so Raw-MD5/Raw-SHA1)" % fmt); sys.exit(2)
+def digesto(b):
+    return hashlib.md5(b).hexdigest() if algo_nome == "md5" else hashlib.sha1(b).hexdigest()
+def ler_pot():
+    m = {}
+    if os.path.exists(pot):
+        for linha in open(pot, encoding="utf-8", errors="ignore"):
+            linha = linha.rstrip("\n")
+            if ":" in linha:
+                h, p = linha.split(":", 1); m[h.strip().lower()] = p
+    return m
+hashes = []
+if alvo_arq and os.path.exists(alvo_arq):
+    for linha in open(alvo_arq, encoding="utf-8", errors="ignore"):
+        h = linha.strip().split(":")[0].strip().lower()
+        if h and all(c in "0123456789abcdef" for c in h): hashes.append(h)
+potmap = ler_pot()
+if show:
+    achados = 0
+    for h in hashes:
+        if h in potmap: print("%s:%s" % (h, potmap[h])); achados += 1
+    print("%dg %dl" % (achados, len(hashes) - achados))
+    sys.exit(0)
+if not wordlist or not os.path.exists(wordlist):
+    print("john(wrapper): wordlist nao encontrada: %s" % wordlist); sys.exit(2)
+faltam = [h for h in hashes if h not in potmap]
+print("Loaded %d password hashes (%s)" % (len(hashes), fmt))
+if faltam:
+    with open(wordlist, encoding="utf-8", errors="ignore") as wl, open(pot, "a", encoding="utf-8") as pf:
+        for linha in wl:
+            cand = linha.rstrip("\n").rstrip("\r")
+            d = digesto(cand.encode())
+            if d in faltam:
+                pf.write("%s:%s\n" % (d, cand)); pf.flush()
+                print("%s:%s" % (d, cand)); faltam.remove(d)
+                if not faltam: break
+print("%dg %dl" % (len(hashes) - len(faltam), len(faltam)))

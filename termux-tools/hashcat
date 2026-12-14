@@ -1,0 +1,44 @@
+#!/data/data/com.termux/files/usr/bin/python
+# hashcat (wrapper Termux): subconjunto -m 0 (MD5) via dicionario; potfile padrao ~/.hashcat.pot
+import hashlib, os, sys
+args = sys.argv[1:]
+modo = None; pot = None; posi = []
+i = 0
+enquanto = True
+while i < len(args):
+    a = args[i]
+    if a == "-m" and i + 1 < len(args): i += 1; modo = args[i]
+    elif a.startswith("--potfile-path="): pot = a.split("=", 1)[1]
+    elif a == "--potfile-path" and i + 1 < len(args): i += 1; pot = args[i]
+    elif a.startswith("-"): pass
+    else: posi.append(a)
+    i += 1
+if modo not in (None, "0"):
+    print("hashcat(wrapper): modo nao suportado: %s (so -m 0 MD5)" % modo); sys.exit(2)
+if len(posi) < 2:
+    print("uso: hashcat -m 0 <hashfile> <wordlist>"); sys.exit(2)
+home = os.path.expanduser("~")
+pot = pot or os.path.join(home, ".hashcat.pot")
+hashes = []
+for linha in open(posi[0], encoding="utf-8", errors="ignore"):
+    h = linha.strip().split(":")[0].strip().lower()
+    if h and all(c in "0123456789abcdef" for c in h): hashes.append(h)
+potmap = {}
+if os.path.exists(pot):
+    for linha in open(pot, encoding="utf-8", errors="ignore"):
+        linha = linha.rstrip("\n")
+        if ":" in linha:
+            h, p = linha.split(":", 1); potmap[h.strip().lower()] = p
+for h, p in potmap.items():
+    if h in hashes: print("%s:%s" % (h, p))
+faltam = [h for h in hashes if h not in potmap]
+if faltam:
+    with open(posi[1], encoding="utf-8", errors="ignore") as wl, open(pot, "a", encoding="utf-8") as pf:
+        for linha in wl:
+            cand = linha.rstrip("\n").rstrip("\r")
+            d = hashlib.md5(cand.encode()).hexdigest()
+            if d in faltam:
+                pf.write("%s:%s\n" % (d, cand)); pf.flush()
+                print("%s:%s" % (d, cand)); faltam.remove(d)
+                if not faltam: break
+print("Recovered: %d/%d" % (len(hashes) - len(faltam), len(hashes)))

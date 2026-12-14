@@ -240,3 +240,133 @@ def restaurar(nid: str, em: int, device: str = "android") -> dict:
         )
         _gravar_espelho(rec)
         return {"ok": True, "nota": rec}
+
+
+# ---- nota automatica de scan (pasta SCANS do PAD) ----
+import re as _re
+
+_SCANS_PERFIS = {
+    'LIVE HOST',
+    'NETWORK SCANNER',
+    'COMMON PORTS',
+    'FAST NMAP GATEWAY',
+    'SPEED TEST',
+    'SERVICES',
+    'FULL PORTS',
+    'OS DETECTION',
+    'COMPLETE SCAN',
+    'VULN SCAN',
+    'VULN TARGETED',
+    'BANNER GRAB',
+    'HTTP HEADERS',
+    'HTTP RESPONSE',
+    'GOBUSTER DIRS',
+    'NIKTO',
+    'DNS RECORDS',
+    'DNS ANY',
+    'SUBDOMAINS',
+    'SMB ENUM',
+    'FTP ANON',
+    'SSL/TLS INFO',
+    'WHOIS',
+    'PUBLIC IP',
+    'MY NETWORK',
+    'LOCAL ENUM',
+    'SUID FIND',
+    'CAPABILITIES',
+    'TERMUX SERVICES',
+    'WIFI INFO',
+    'TCP CONNECT TEST',
+    'LOG ANALYZER',
+    'DEVICE HEALTH',
+    'HASH ID',
+    'AUTO PENTEST',
+}
+
+
+def nota_de_scan(caminho, nome):
+    """Cria/atualiza a nota do PAD (pasta SCANS) a partir do relatorio salvo.
+
+    So scans (perfil no catalogo); diagnosticos/IP nao viram nota.
+    Id deterministico pelo nome do arquivo: re-upload nao duplica a nota.
+    Devolve o registro criado ou None se nao for scan.
+    """
+    try:
+        bruto = Path(caminho).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    campos = {}
+    comando = ""
+    for linha in bruto.splitlines()[:25]:
+        m = _re.match(r"\s*(PROFILE|TARGET|DATE|COMMAND|HOST|SOURCE|ID)\s*:\s*(.*)", linha)
+        if m and m.group(1) not in campos:
+            campos[m.group(1)] = m.group(2).strip()
+        if not comando and linha.strip().startswith("$ "):
+            comando = linha.strip()[2:].strip()
+    perfil = (campos.get("PROFILE") or "").strip()
+    alvo = campos.get("TARGET", "")
+    if perfil.upper() not in _SCANS_PERFIS:
+        achou = next((p for p in _SCANS_PERFIS if p in perfil.upper()), None)
+        if not achou:
+            return None
+        if not alvo:
+            m = _re.search(_re.escape(achou), perfil, _re.I)
+            alvo = perfil[m.end():].strip() if m else ""
+        perfil = achou
+    comando = comando or campos.get("COMMAND", "")
+    titulo = perfil + (f" \u2014 {alvo}" if alvo else "")
+    corpo = bruto
+    if len(corpo) > 12000:
+        corpo = corpo[:12000] + ("\n\n[... saida truncada na nota (limite 12000 caracteres); "
+                                  "arquivo completo em Scans > REPORTS: %s ...]" % nome)
+    linhas = [f"# {titulo}", ""]
+    if alvo:
+        linhas.append(f"Alvo: {alvo}")
+    if campos.get("DATE"):
+        linhas.append(f"Data: {campos['DATE']}")
+    if comando:
+        linhas.append(f"Comando: {comando}")
+    if campos.get("HOST"):
+        linhas.append(f"Host de execucao: {campos['HOST']}")
+    linhas.append(f"Arquivo: {nome} (Scans > REPORTS)")
+
+    try:
+        _ant = [n for n in listar() if (n.get("pasta") or "") == "SCANS" and not n.get("removido")
+                and n.get("titulo") == titulo and n.get("texto") != bruto]
+        if _ant:
+            _ant.sort(key=lambda n: int(n.get("em") or 0))
+            _prev = _ant[-1]
+            def _portas(t):
+                return set(_re.findall(r"(\d+/(?:tcp|udp))\s+open\b", t or ""))
+            def _hosts(t):
+                return set(_re.findall(r"scan report for (\S+)", t or ""))
+            _pn, _po = _portas(bruto), _portas(_prev.get("texto") or "")
+            _hn, _ho = _hosts(bruto), _hosts(_prev.get("texto") or "")
+            _data_ant = time.strftime("%d/%m %H:%M", time.localtime(int(_prev.get("em") or 0) / 1000))
+            linhas.append("")
+            linhas.append(f"Mudancas desde {_data_ant}:")
+            if _pn - _po:
+                linhas.append(f"+ portas abertas: {', '.join(sorted(_pn - _po))}")
+            if _po - _pn:
+                linhas.append(f"- portas fechadas: {', '.join(sorted(_po - _pn))}")
+            if _hn - _ho:
+                linhas.append(f"+ hosts: {', '.join(sorted(_hn - _ho))}")
+            if _ho - _hn:
+                linhas.append(f"- hosts: {', '.join(sorted(_ho - _hn))}")
+            if not (_pn ^ _po) and not (_hn ^ _ho):
+                linhas.append("nenhuma mudanca (mesmas portas/hosts)")
+    except Exception:
+        pass
+    linhas.append("")
+    linhas.append("---")
+    linhas.append("")
+    base = Path(str(nome)).name
+    for ext in (".pdf", ".docx", ".txt", ".log", ".md"):
+        if base.lower().endswith(ext):
+            base = base[:-len(ext)]
+            break
+    base = base.rstrip("_")
+    return criar(titulo, "\n".join(linhas) + corpo, device="spook-scan",
+                 nid=str(uuid.uuid5(uuid.NAMESPACE_URL, "spook-scan-note:" + base)),
+                 pasta="SCANS")
+

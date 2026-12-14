@@ -1,0 +1,8 @@
+#!/data/data/com.termux/files/usr/bin/sh
+cd /data/data/com.termux/files/home/tools/WhatWeb-master || exit 1
+GEMLIB=/data/data/com.termux/files/usr/lib/ruby/gems/4.0.0/gems
+RUBYLIB=""
+for d in "$GEMLIB"/*/lib; do [ -d "$d" ] && RUBYLIB="$RUBYLIB$d:"; done
+export RUBYLIB
+export RUBYOPT="-r/data/data/com.termux/files/home/tools/whatweb-gem-shim.rb"
+exec /data/data/com.termux/files/home/tools/WhatWeb-master/whatweb "$@"

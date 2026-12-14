@@ -18,6 +18,7 @@ Arch o HTTP tambem e' mais simples). O poll da lista roda a cada 20 s.
 import datetime
 import hashlib
 import json
+import re
 import threading
 import time
 import uuid
@@ -157,6 +158,15 @@ entry.pad-pasta:focus { border-color: #5CE1E6; }
 .pad-preview-p {
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
   font-size: 12px; color: #C9C4D8;
+}
+.pad-scan-cab {
+  background-color: #0B1016; border: 1px solid #1E2A35; border-radius: 4px; padding: 8px 10px;
+}
+.pad-scan-term {
+  background-color: #05070A; border: 1px solid #1E2A35; border-radius: 4px; padding: 8px;
+}
+.pad-scan-num {
+  font-family: "JetBrains Mono", monospace; font-size: 9px; color: #2C3742;
 }
 .pad-chip {
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
@@ -3508,6 +3518,118 @@ class SpookPadManager:
         if getattr(self, "ed_btn_modo", None) is not None:
             self.ed_btn_modo.set_label("\ue8f4" if modo == "texto" else "\ue3c9")
 
+    @staticmethod
+    def _cor_linha_scan(linha):
+        """Cor da linha no terminal do preview de scan (paleta do Reports)."""
+        t = linha.strip()
+        low = t.lower()
+        if len(t) >= 3 and all(c in "=-_*" for c in t):
+            return "#12664A"
+        if t.startswith("$"):
+            return "#00C853"
+        if any(k in low for k in ("error", "failed", "refused", "denied")):
+            return "#FF3B3B"
+        if "warning" in low or "filtered" in low:
+            return "#FFC400"
+        if t.startswith(("PROFILE", "TARGET", "DATE", "COMMAND", "HOST", "SOURCE")):
+            return "#FFD400"
+        return "#00C853"
+
+    def _render_previa_scan(self, box, titulo, texto):
+        """Preview de nota da pasta SCANS: cabecalho colorido + terminal
+        numerado, igual ao viewer de relatorios do app Android."""
+
+        def campo(rot):
+            for linha in texto.splitlines():
+                if linha.strip().startswith(rot):
+                    return linha.split(":", 1)[1].strip() if ":" in linha else ""
+            return ""
+
+        perfil = titulo.split(" — ")[0].strip() or "SCAN"
+        alvo = campo("Alvo:") or campo("TARGET")
+        data = campo("Data:") or campo("DATE")
+        comando = campo("Comando:") or campo("COMMAND")
+
+        cab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        cab.add_css_class("pad-scan-cab")
+        l1 = Gtk.Label(xalign=0)
+        l1.set_markup(f'<span foreground="#00C853">●</span> '
+                      f'<span foreground="#FFD400" weight="bold" font_family="JetBrains Mono" '
+                      f'size="10240">{GLib.markup_escape_text(perfil)}</span>')
+        cab.append(l1)
+        if alvo:
+            la = Gtk.Label(xalign=0)
+            la.set_markup(f'<span foreground="#00C853" font_family="JetBrains Mono" '
+                          f'size="9216">alvo  {GLib.markup_escape_text(alvo)}</span>')
+            cab.append(la)
+        meta = "   ".join(x for x in [data, "exit 0 (ok)"] if x)
+        if meta:
+            lm = Gtk.Label(xalign=0)
+            lm.set_markup(f'<span foreground="#7C8A99" font_family="JetBrains Mono" '
+                          f'size="8192">{GLib.markup_escape_text(meta)}</span>')
+            cab.append(lm)
+        if comando:
+            lc = Gtk.Label(xalign=0)
+            lc.set_markup(f'<span foreground="#00C853" font_family="JetBrains Mono" '
+                          f'size="9216">$ {GLib.markup_escape_text(comando)}</span>')
+            cab.append(lc)
+        box.append(cab)
+
+        corpo = texto.split("\n---\n", 1)[1] if "\n---\n" in texto else texto
+        linhas = corpo.splitlines()
+
+        def _sep(t):
+            return len(t) >= 3 and all(c in "=-_*" for c in t)
+
+        def _chave(t):
+            return ":" in t and t.split(":", 1)[0].strip().isupper() and len(t.split(":", 1)[0].strip()) <= 12
+
+        ini = 0
+        while ini < len(linhas):
+            t = linhas[ini].strip()
+            if not t or _sep(t) or "SPOOK" in t or _chave(t):
+                ini += 1
+            else:
+                break
+        fim = len(linhas)
+        while fim > ini:
+            t = linhas[fim - 1].strip()
+            if not t or _sep(t) or "SPOOK" in t or "END OF REPORT" in t:
+                fim -= 1
+            else:
+                break
+
+        term = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        term.add_css_class("pad-scan-term")
+        head = Gtk.Label(xalign=0)
+        head.set_markup('<span foreground="#FF3B3B">●</span> <span foreground="#FFC400">●</span> '
+                        '<span foreground="#00C853">●</span> <span foreground="#7C8A99" '
+                        'font_family="JetBrains Mono" size="8192">  spook://scan-output</span>')
+        term.append(head)
+        for i, linha in enumerate(linhas[ini:fim]):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            num = Gtk.Label(label=f"{i + 1:4d}", xalign=1)
+            num.add_css_class("pad-scan-num")
+            num.set_width_chars(4)
+            row.append(num)
+            txt = Gtk.Label(xalign=0)
+            txt.set_wrap(True)
+            txt.set_selectable(True)
+            txt.set_hexpand(True)
+            txt.set_markup(f'<span font_family="JetBrains Mono" size="10240" '
+                           f'foreground="{self._cor_linha_scan(linha)}">'
+                           f'{GLib.markup_escape_text(linha or " ")}</span>')
+            row.append(txt)
+            term.append(row)
+        box.append(term)
+
+        arq = campo("Arquivo:")
+        if arq:
+            la = Gtk.Label(xalign=0)
+            la.set_markup(f'<span foreground="#7C8A99" font_family="JetBrains Mono" '
+                          f'size="8192">{GLib.markup_escape_text(arq)}</span>')
+            box.append(la)
+
     def _render_previa(self):
         """Render the note as an Obsidian-style checklist preview."""
         box = getattr(self, "ed_preview_box", None)
@@ -3517,6 +3639,10 @@ class SpookPadManager:
             box.remove(c)
 
         texto = self._texto_editor()
+        pasta_atual = (self.ed_pasta.get_text() or "").strip() if getattr(self, "ed_pasta", None) is not None else ""
+        if pasta_atual.upper() == "SCANS":
+            self._render_previa_scan(box, self.ed_titulo.get_text(), texto)
+            return
         # Linhas da previa por indice: permite atualizar SO a linha clicada no
         # toggle (re-renderizar tudo resetava o scroll e destruia o proprio
         # checkbox dentro do sinal "toggled" -> gtk_widget_is_ancestor).
@@ -3715,7 +3841,7 @@ class SpookPadManager:
         self._set_texto_editor(texto)
         self._buffer_guard = False
         # Notes with checklists open in preview first (Obsidian-style boxes).
-        self._definir_modo_editor("previa" if self._tem_checklist(texto) else "texto")
+        self._definir_modo_editor("previa" if self._tem_checklist(texto) or pasta.strip().upper() == "SCANS" else "texto")
         if self.ed_modo == "previa":
             self._render_previa()
         self.ed_sujo = False
