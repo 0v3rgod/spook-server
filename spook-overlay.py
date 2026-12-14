@@ -1052,11 +1052,55 @@ class SpookOverlay(Gtk.Application):
         return False
 
     # ---------- RADAR: dashboard nativo (overlay) ----------
-    _RADAR_CORES_TIPO = {"gateway": "#FFC400", "server": "#5CE1E6",
-                         "notebook": "#B388FF", "phone": "#00C853",
-                         "printer": "#FF6B9D", "host": "#90A4AE"}
-    _RADAR_CORES_SEV = {"Crítico": "#FF3B3B", "Alto": "#FF6B4A", "Médio": "#FFC400",
-                        "Baixo": "#5CE1E6", "Info": "#7C8A99"}
+    # Paleta do app Android (Color.kt / Terminal): Primary rosa, Secondary ciano,
+    # InfoCyan roxo, NeonLime, Warning laranja; severidade na paleta Terminal.
+    _RADAR_CORES_TIPO = {"gateway": "#FF4D9A", "server": "#5CE1E6",
+                         "notebook": "#B44AFF", "phone": "#9CFF57",
+                         "printer": "#FF7A45", "host": "#B8B4C8"}
+    _RADAR_CORES_SEV = {"Crítico": "#FF3B3B", "Alto": "#FF7A45", "Médio": "#FFC400",
+                        "Baixo": "#5CE1E6", "Info": "#B44AFF"}
+    # Glifos Material Symbols Rounded validados na fonte instalada.
+    _RADAR_GLYPH_TIPO = {"gateway": 0xE875, "server": 0xE2BD, "notebook": 0xE31F,
+                         "phone": 0xE32C, "printer": 0xE8AD, "host": 0xE1B0}
+    _RADAR_CARD_COR = ["#FF4D9A", "#5CE1E6", "#FFC400", "#FF7A45", "#B44AFF", "#9CFF57"]
+    _RADAR_CARD_GLYPH = [0xE873, 0xE1B0, 0xE2BD, 0xE002, 0xE8B6, 0xE889]
+
+    def _radar_css(self):
+        """Tema Android do RADAR: Press Start 2P nos titulos/valores (fonte do
+        app), JetBrains Mono nos dados e botoes no padrao do app."""
+        if getattr(self, "_radar_css_on", False):
+            return
+        self._radar_css_on = True
+        try:
+            prov = Gtk.CssProvider()
+            prov.load_from_data(b"""
+.radar-title { font-family: "Press Start 2P"; font-size: 11px; color: #FFD400; letter-spacing: 1px; }
+.radar-card-value { font-family: "Press Start 2P"; font-size: 19px; color: #F4F1FF; }
+.radar-mono { font-family: "JetBrains Mono", monospace; font-size: 12px; color: #E8F1F5; }
+button.radar-btn { background: #1E1C2A; color: #F4F1FF; border: 1px solid #3A3648; border-radius: 10px; padding: 6px 12px; font-weight: 600; }
+button.radar-btn:hover { border-color: #FF4D9A; color: #FF4D9A; }
+button.radar-btn-primary { background: #5CE1E6; color: #0B0A12; border: none; border-radius: 10px; padding: 6px 12px; }
+button.radar-btn-primary:hover { background: #FF4D9A; }
+.radar-device { background: #16141F; border: 1px solid #3A3648; border-radius: 14px; }
+.radar-device:hover { border-color: #FF4D9A; }
+textview.radar-text { background: #05070A; color: #E8F1F5; border: 1px solid #2A2736; border-radius: 10px; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+textview.radar-text text { color: #E8F1F5; }
+""")
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        except Exception:
+            pass
+
+    def _radar_titulo(self, texto, glyph_cp):
+        """Titulo de secao estilo Android: icone Material + Press Start 2P."""
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ic = Gtk.Label()
+        ic.set_markup('<span font_family="Material Symbols Rounded" foreground="#FFD400" size="17000">%s</span>' % chr(glyph_cp))
+        box.append(ic)
+        lbl = Gtk.Label(label=str(texto).upper(), xalign=0)
+        lbl.add_css_class("radar-title")
+        box.append(lbl)
+        return box
 
     def _radar_hex(self, nome):
         h = 0
@@ -1146,6 +1190,7 @@ class SpookOverlay(Gtk.Application):
         Detalhes abrem em janelas proprias (host/relatorio/ajuda) e as
         secoes secundarias sao retrateis (Gtk.Expander).
         """
+        self._radar_css()
         self._radar_state = {"q": "", "perfil": "", "inv": "", "host": "",
                              "sev": "TODAS", "offset": 0, "limite": 25,
                              "auto": True, "hist": "barras"}
@@ -1170,16 +1215,28 @@ class SpookOverlay(Gtk.Application):
         titulo = Gtk.Label(label="RADAR — scan dashboard", xalign=0)
         titulo.add_css_class("spook-section-title")
         cab.append(titulo)
-        btn_att = Gtk.Button(label="↻ Refresh (r)")
+        btn_att = self._btn_icone(chr(0xE5D5), "Refresh (r)", horizontal=True)
+        btn_att.add_css_class("radar-btn-primary")
+        try:
+            _ic_att = btn_att.get_child().get_first_child()
+            _ic_att.set_markup('<span font_family="Material Symbols Rounded" foreground="#0B0A12" size="17000">%s</span>' % chr(0xE5D5))
+        except Exception:
+            pass
         btn_att.connect("clicked", lambda _b: self._radar_refresh())
-        btn_auto = Gtk.Button(label="Auto: on (a)")
+        btn_auto = self._btn_icone(chr(0xE889), "Auto: on (a)", horizontal=True)
+        btn_auto.add_css_class("radar-btn")
         btn_auto.connect("clicked", lambda _b: self._radar_trocar_auto())
-        btn_help = Gtk.Button(label="Help (?)")
+        btn_help = self._btn_icone(chr(0xE887), "Help (?)", horizontal=True)
+        btn_help.add_css_class("radar-btn")
         btn_help.connect("clicked", lambda _b: self._radar_open_help())
         cab.append(btn_att)
         cab.append(btn_auto)
         cab.append(btn_help)
         u["btn_auto"] = btn_auto
+        try:
+            u["btn_auto_text"] = btn_auto.get_child().get_last_child()
+        except Exception:
+            u["btn_auto_text"] = None
         countdown_lbl = Gtk.Label(label="refresh in 60s", xalign=0)
         countdown_lbl.add_css_class("spook-note")
         cab.append(countdown_lbl)
@@ -1231,12 +1288,19 @@ class SpookOverlay(Gtk.Application):
         cards_box.set_margin_start(10)
         cards_box.set_margin_end(10)
         u["cards"] = {}
-        for chave, rotulo in (("relatorios", "REPORTS"), ("hosts", "DEVICES"),
+        for _ci, (chave, rotulo) in enumerate((("relatorios", "REPORTS"), ("hosts", "DEVICES"),
                               ("portas_abertas", "OPEN PORTS"), ("findings", "FINDINGS"),
-                              ("investigacoes", "INVESTIGATIONS"), ("ultimo_scan", "LAST SCAN")):
+                              ("investigacoes", "INVESTIGATIONS"), ("ultimo_scan", "LAST SCAN"))):
             valor = Gtk.Label(label="—", xalign=0)
-            valor.set_markup('<span size="18000" weight="bold">—</span>')
-            card = self._card(rotulo, [valor])
+            valor.add_css_class("radar-card-value")
+            _cor_card = self._RADAR_CARD_COR[_ci % len(self._RADAR_CARD_COR)]
+            _ico_card = Gtk.Label()
+            _ico_card.set_markup('<span font_family="Material Symbols Rounded" foreground="%s" size="19000">%s</span>' % (
+                _cor_card, chr(self._RADAR_CARD_GLYPH[_ci % len(self._RADAR_CARD_GLYPH)])))
+            _linha_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            _linha_card.append(_ico_card)
+            _linha_card.append(valor)
+            card = self._card(rotulo, [_linha_card])
             card.set_size_request(160, -1)
             cards_box.append(card)
             u["cards"][chave] = valor
@@ -1268,6 +1332,7 @@ class SpookOverlay(Gtk.Application):
         mapa_box.append(rede_lbl)
         exp_mapa = Gtk.Expander(label="Network map")
         exp_mapa.set_expanded(True)
+        exp_mapa.set_label_widget(self._radar_titulo("Network map", 0xE875))
         exp_mapa.set_child(mapa_box)
         conteudo.append(exp_mapa)
         u["mapa_flow"] = mapa_flow
@@ -1275,8 +1340,7 @@ class SpookOverlay(Gtk.Application):
         u["sec_mapa"] = exp_mapa
 
         # Findings (fixo) + donut
-        f_titulo = Gtk.Label(label="FINDINGS", xalign=0)
-        f_titulo.add_css_class("spook-section-title")
+        f_titulo = self._radar_titulo("Findings", 0xE002)
         conteudo.append(f_titulo)
         chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         conteudo.append(chips)
@@ -1302,14 +1366,14 @@ class SpookOverlay(Gtk.Application):
         invest_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_inv = Gtk.Expander(label="Investigations")
         exp_inv.set_expanded(True)
+        exp_inv.set_label_widget(self._radar_titulo("Investigations", 0xE8B6))
         exp_inv.set_child(invest_box)
         conteudo.append(exp_inv)
         u["invest_box"] = invest_box
         u["sec_invest"] = exp_inv
 
         # Relatórios (fixo, paginado)
-        r_titulo = Gtk.Label(label="RECENT REPORTS", xalign=0)
-        r_titulo.add_css_class("spook-section-title")
+        r_titulo = self._radar_titulo("Reports", 0xE873)
         conteudo.append(r_titulo)
         reports_lb = Gtk.ListBox()
         reports_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1334,6 +1398,7 @@ class SpookOverlay(Gtk.Application):
         # Perfis / Serviços / Histórico (retrateis, lado a lado quando cabe)
         exp_perfis = Gtk.Expander(label="Most used profiles")
         exp_perfis.set_expanded(True)
+        exp_perfis.set_label_widget(self._radar_titulo("Most used profiles", 0xE922))
         perfis_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_perfis.set_child(perfis_box)
         u["perfis_box"] = perfis_box
@@ -1356,6 +1421,7 @@ class SpookOverlay(Gtk.Application):
         hist_box.append(hist_area)
         exp_hist = Gtk.Expander(label="Scan history (30 days)")
         exp_hist.set_expanded(True)
+        exp_hist.set_label_widget(self._radar_titulo("Scan history (30 days)", 0xE889))
         exp_hist.set_child(hist_box)
         u["hist_area"] = hist_area
         u["sec_hist"] = exp_hist
@@ -1369,14 +1435,14 @@ class SpookOverlay(Gtk.Application):
 
         exp_serv = Gtk.Expander(label="Most seen services")
         exp_serv.set_expanded(True)
+        exp_serv.set_label_widget(self._radar_titulo("Most seen services", 0xE2BD))
         serv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         exp_serv.set_child(serv_box)
         conteudo.append(exp_serv)
         u["serv_box"] = serv_box
 
         # Hosts (fixo)
-        h_titulo = Gtk.Label(label="HOSTS AND PORTS", xalign=0)
-        h_titulo.add_css_class("spook-section-title")
+        h_titulo = self._radar_titulo("Hosts and ports", 0xE1B0)
         conteudo.append(h_titulo)
         hosts_lb = Gtk.ListBox()
         hosts_lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1391,6 +1457,7 @@ class SpookOverlay(Gtk.Application):
         for tipo, rotulo in (("findings", "CSV findings"), ("reports", "CSV reports"),
                              ("hosts", "CSV hosts")):
             b = Gtk.Button(label=rotulo)
+            b.add_css_class("radar-btn")
             b.connect("clicked", lambda _b, t=tipo: self._radar_export(t))
             exp_box.append(b)
         hub_lbl = Gtk.Label(label="", xalign=0, wrap=True)
@@ -1400,6 +1467,7 @@ class SpookOverlay(Gtk.Application):
         hub_box.append(hub_lbl)
         exp_hub = Gtk.Expander(label="Hub status / export CSV")
         exp_hub.set_expanded(False)
+        exp_hub.set_label_widget(self._radar_titulo("Hub status / export CSV", 0xE63E))
         exp_hub.set_child(hub_box)
         conteudo.append(exp_hub)
         u["hub_lbl"] = hub_lbl
@@ -1434,7 +1502,11 @@ class SpookOverlay(Gtk.Application):
         st["auto"] = not st.get("auto", True)
         lbl = "Auto: on (a)" if st["auto"] else "Auto: off (a)"
         try:
-            self._radar_u["btn_auto"].set_label(lbl)
+            _txt_auto = (self._radar_u or {}).get("btn_auto_text")
+            if _txt_auto is not None:
+                _txt_auto.set_text(lbl)
+            else:
+                self._radar_u["btn_auto"].set_label(lbl)
         except Exception:
             pass
         self._radar_status(lbl)
@@ -1561,6 +1633,7 @@ class SpookOverlay(Gtk.Application):
         box.set_margin_bottom(4)
         for txt, props in textos:
             lbl = Gtk.Label(label=txt or "", xalign=0)
+            lbl.add_css_class("radar-mono")
             for k, v in (props or {}).items():
                 try:
                     if k == "hexpand":
@@ -1598,8 +1671,7 @@ class SpookOverlay(Gtk.Application):
                                ("investigacoes", "INVESTIGATIONS"), ("ultimo_scan", "")):
             try:
                 valor = t.get(chave, "—")
-                u["cards"][chave].set_markup(
-                    '<span size="18000" weight="bold">%s</span>' % GLib.markup_escape_text(str(valor), -1))
+                u["cards"][chave].set_text(str(valor))
             except Exception:
                 pass
         rede = resumo.get("rede") or {}
@@ -1644,8 +1716,9 @@ class SpookOverlay(Gtk.Application):
         for h in ordem:
             cor = self._RADAR_CORES_TIPO.get(h.get("tipo", "host"), "#90A4AE")
             nome = h.get("nome") or h.get("ip", "?")
-            titulo_m = '<span foreground="%s">●</span> <b>%s</b>' % (
-                cor, GLib.markup_escape_text(str(nome), -1))
+            titulo_m = '<span font_family="Material Symbols Rounded" foreground="%s" size="15000">%s</span> <b>%s</b>' % (
+                cor, chr(self._RADAR_GLYPH_TIPO.get(h.get("tipo", "host"), 0xE1B0)),
+                GLib.markup_escape_text(str(nome), -1))
             if h.get("sem_scan"):
                 sub = f"{h.get('ip', '')} · no scan"
             else:
@@ -1668,9 +1741,10 @@ class SpookOverlay(Gtk.Application):
             l2.set_ellipsize(Pango.EllipsizeMode.END)
             box.append(l2)
             btn = Gtk.Button(child=box)
+            btn.add_css_class("radar-device")
             if h.get("sem_scan"):
                 prov = Gtk.CssProvider()
-                prov.load_from_data(b"button { border: 1px dashed #90A4AE; }")
+                prov.load_from_data(b"button.radar-device { border: 1px dashed #90A4AE; }")
                 btn.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             btn.connect("clicked", lambda _b, ip=h.get("ip", ""): self._radar_open_host(ip))
             flow.append(btn)
@@ -1702,7 +1776,11 @@ class SpookOverlay(Gtk.Application):
                 GLib.markup_escape_text(str(f.get("alvo", "")), -1),
                 GLib.markup_escape_text(str(f.get("detalhe", "")), -1))
             row = Gtk.ListBoxRow()
-            row.set_child(self._radar_linha([(txt, {"markup": True, "hexpand": True, "ellipsize": True})]))
+            _boxf = self._radar_linha([(txt, {"markup": True, "hexpand": True, "ellipsize": True})])
+            _icf = Gtk.Label()
+            _icf.set_markup('<span font_family="Material Symbols Rounded" foreground="%s">%s</span>' % (cor, chr(0xE002)))
+            _boxf.prepend(_icf)
+            row.set_child(_boxf)
             lb.append(row)
             u["finding_bases"].append(f.get("evidencia") or "")
         if not lista:
@@ -1864,8 +1942,9 @@ class SpookOverlay(Gtk.Application):
                 (str(h.get("scans", 0)), {"width": 44}),
                 (portas, {"hexpand": True, "wrap": True}),
             ])
-            dot = Gtk.Label(label="●", xalign=0)
-            dot.set_markup('<span foreground="%s">●</span>' % cor)
+            dot = Gtk.Label(xalign=0)
+            dot.set_markup('<span font_family="Material Symbols Rounded" foreground="%s" size="17000">%s</span>' % (
+                cor, chr(self._RADAR_GLYPH_TIPO.get(h.get("tipo", "host"), 0xE1B0))))
             box.prepend(dot)
             row.set_child(box)
             lb.append(row)
@@ -1983,6 +2062,7 @@ class SpookOverlay(Gtk.Application):
         vbox.set_margin_bottom(10)
         vbox.append(conteudo)
         btn_fechar = Gtk.Button(label="Close")
+        btn_fechar.add_css_class("radar-btn")
         btn_fechar.connect("clicked", lambda _b, j=win: j.destroy())
         vbox.append(btn_fechar)
         win.set_child(vbox)
@@ -2031,7 +2111,8 @@ class SpookOverlay(Gtk.Application):
         rot_scan.add_css_class("spook-card-title")
         box.append(rot_scan)
         linha_scan = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_copia_ip = Gtk.Button(label="Copy IP")
+        btn_copia_ip = self._btn_icone(chr(0xE14D), "Copy IP", horizontal=True)
+        btn_copia_ip.add_css_class("radar-btn")
         btn_copia_ip.connect("clicked", lambda _b: self._radar_copiar(ip, f"Copied IP {ip}"))
         linha_scan.append(btn_copia_ip)
         for _nome, _cmd, _desc in (
@@ -2042,6 +2123,7 @@ class SpookOverlay(Gtk.Application):
             _perfil = {"nome": _nome, "desc": _desc, "cmd": _cmd, "alvo": True,
                        "portas": False, "alvo_padrao": ip}
             _btn = Gtk.Button(label=_nome.title())
+            _btn.add_css_class("radar-btn")
             _btn.connect("clicked", lambda _b, pf=_perfil: self._radar_scan_host(pf))
             linha_scan.append(_btn)
         box.append(linha_scan)
@@ -2155,13 +2237,16 @@ class SpookOverlay(Gtk.Application):
         except Exception:
             pass
         tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        tv.add_css_class("radar-text")
         tv.get_buffer().set_text(d.get("texto") or "(empty)")
         box.append(self._scroll(tv))
         acoes = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        btn_copy = Gtk.Button(label="Copy report")
+        btn_copy = self._btn_icone(chr(0xE14D), "Copy report", horizontal=True)
+        btn_copy.add_css_class("radar-btn")
         btn_copy.connect("clicked", lambda _b: self._radar_copiar(
             d.get("texto") or "", "Report copied to clipboard"))
-        btn_save = Gtk.Button(label="Save .txt")
+        btn_save = self._btn_icone(chr(0xE161), "Save .txt", horizontal=True)
+        btn_save.add_css_class("radar-btn-primary")
 
         def _salvar(_b):
             try:
