@@ -2,6 +2,7 @@
 
 import colorsys
 import datetime
+import ipaddress
 import json
 import os
 import shutil
@@ -17,7 +18,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from spook_hosts import ip as _host_ip, valor as _host_valor
+from spook_hosts import DADOS as _HOSTS_DADOS, ip as _host_ip, valor as _host_valor
 
 import gi
 import socketio
@@ -1220,6 +1221,17 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             pass
         self._radar_status(texto)
 
+    def _radar_gravar_json(self, caminho, dados):
+        try:
+            caminho = Path(caminho)
+            caminho.parent.mkdir(parents=True, exist_ok=True)
+            tmp = caminho.with_name(caminho.name + ".tmp")
+            tmp.write_text(json.dumps(dados, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, caminho)
+            return True
+        except Exception:
+            return False
+
     def _radar_som_path(self):
         return Path.home() / ".config" / "spook" / "radar_som.json"
 
@@ -1231,13 +1243,8 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             return False
 
     def _radar_salvar_som(self):
-        try:
-            arq = self._radar_som_path()
-            arq.parent.mkdir(parents=True, exist_ok=True)
-            arq.write_text(json.dumps({"mudo": bool(getattr(self, "_radar_som_mudo", False))}),
-                           encoding="utf-8")
-        except Exception:
-            pass
+        self._radar_gravar_json(self._radar_som_path(),
+                                {"mudo": bool(getattr(self, "_radar_som_mudo", False))})
 
     def _radar_pins_path(self):
         return Path.home() / ".config" / "spook" / "radar_pins.json"
@@ -1254,13 +1261,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         return {}
 
     def _radar_salvar_pins(self):
-        try:
-            arq = self._radar_pins_path()
-            arq.parent.mkdir(parents=True, exist_ok=True)
-            arq.write_text(json.dumps(getattr(self, "_radar_pins", {}) or {},
-                                       ensure_ascii=False, indent=1), encoding="utf-8")
-        except Exception:
-            pass
+        self._radar_gravar_json(self._radar_pins_path(), getattr(self, "_radar_pins", {}) or {})
 
     def _radar_choose_compare(self, ip_atual):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1363,7 +1364,110 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
                 u["sched_status"].set_text("Schedule cancelled.")
             else:
                 u["sched_status"].set_text("No scan scheduled.")
+        self._radar_salvar_agendados()
         self._radar_render_agendados()
+
+    def _radar_agendados_path(self):
+        return Path.home() / ".config" / "spook" / "radar_agendados.json"
+
+    def _radar_salvar_agendados(self):
+        itens = [dict(i.get("dados") or {})
+                 for i in (self._radar_u or {}).get("sched_itens", [])]
+        self._radar_gravar_json(self._radar_agendados_path(), {"itens": itens})
+
+    def _radar_alvos_permitidos(self):
+        alvos = {"127.0.0.1"}
+        for nome in ("arch", "umbrel", "oracle", "poco", "gateway"):
+            v = _host_ip(nome, "")
+            if v:
+                alvos.add(v)
+        for extra in (_HOSTS_DADOS.get("scan_allowlist") or []):
+            alvos.add(str(extra))
+        return alvos
+
+    def _radar_alvo_permitido(self, alvo):
+        alvo = (alvo or "").strip()
+        if not alvo:
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(alvo.split("/")[0])
+        except Exception:
+            return alvo in self._radar_alvos_permitidos()
+        for item in self._radar_alvos_permitidos():
+            try:
+                if "/" in item:
+                    if ip_obj in ipaddress.ip_network(item, strict=False):
+                        return True
+                elif ip_obj == ipaddress.ip_address(item):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _radar_criar_agendado(self, nome, alvo, minutos=None, dispara_em=None,
+                             restaurado=False):
+        u = self._radar_u
+        if not self._radar_alvo_permitido(alvo):
+            if u.get("sched_status") is not None:
+                u["sched_status"].set_text(
+                    f"Target out of scope: {alvo} (hosts.json allowlist).")
+            return None
+        if dispara_em is None:
+            dispara_em = time.time() + max(1, min(int(minutos or 5), 1440)) * 60
+        restante_ms = max(1000, int((dispara_em - time.time()) * 1000))
+        cmd, desc = self._RADAR_SCAN_PRESETS.get(nome, self._RADAR_SCAN_PRESETS["COMMON PORTS"])
+        perfil = {"nome": nome, "desc": desc, "cmd": cmd, "alvo": True,
+                  "portas": False, "alvo_padrao": alvo, "_autoexec": True}
+        mins = max(1, int(round(restante_ms / 60000)))
+        item = {"timer": None,
+                "texto": f"{nome} · {alvo} · in {mins} min" + (" (restored)" if restaurado else ""),
+                "dados": {"nome": nome, "alvo": alvo, "dispara_em": dispara_em}}
+
+        def _dispara():
+            item["timer"] = None
+            try:
+                u["sched_itens"].remove(item)
+            except Exception:
+                pass
+            self._radar_salvar_agendados()
+            self._radar_render_agendados()
+            if not self._radar_alvo_permitido(alvo):
+                u["sched_status"].set_text(f"Scheduled scan blocked (out of scope): {alvo}")
+                return False
+            u["sched_status"].set_text(f"Scheduled scan starting: {nome} {alvo}")
+            self._radar_status(f"Scheduled scan starting: {nome} {alvo}")
+            self._radar_scan_host(perfil)
+            return False
+
+        item["timer"] = GLib.timeout_add(restante_ms, _dispara)
+        u.setdefault("sched_itens", []).append(item)
+        self._radar_render_agendados()
+        self._radar_salvar_agendados()
+        return item
+
+    def _radar_restaurar_agendados(self):
+        u = self._radar_u or {}
+        try:
+            dados = json.loads(self._radar_agendados_path().read_text(encoding="utf-8"))
+            itens = dados.get("itens") or []
+        except Exception:
+            return
+        agora = time.time()
+        n = atrasados = 0
+        for d in itens:
+            nome = str(d.get("nome") or "")
+            alvo = str(d.get("alvo") or "")
+            if nome not in self._RADAR_SCAN_PRESETS or not alvo:
+                continue
+            dispara_em = float(d.get("dispara_em") or 0)
+            if dispara_em <= agora:
+                atrasados += 1
+                dispara_em = agora + 60
+            if self._radar_criar_agendado(nome, alvo, dispara_em=dispara_em, restaurado=True):
+                n += 1
+        if n and u.get("sched_status") is not None:
+            extra = f" ({atrasados} overdue, running in 1 min)" if atrasados else ""
+            u["sched_status"].set_text(f"Restored {n} schedule(s){extra}.")
 
     def _radar_agendar_scan(self, dd, entry_alvo, entry_min):
         u = self._radar_u
@@ -1375,28 +1479,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             u["sched_status"].set_text("Invalid target/minutes.")
             return
         minutos = max(1, min(minutos, 1440))
-        cmd, desc = self._RADAR_SCAN_PRESETS.get(nome, self._RADAR_SCAN_PRESETS["COMMON PORTS"])
-        perfil = {"nome": nome, "desc": desc, "cmd": cmd, "alvo": True,
-                  "portas": False, "alvo_padrao": alvo, "_autoexec": True}
-        item = {"timer": None, "texto": f"{nome} · {alvo} · in {minutos} min"}
-
-        def _dispara():
-            item["timer"] = None
-            try:
-                u["sched_itens"].remove(item)
-            except Exception:
-                pass
-            u["sched_status"].set_text(f"Scheduled scan starting: {nome} {alvo}")
-            self._radar_status(f"Scheduled scan starting: {nome} {alvo}")
-            self._radar_render_agendados()
-            self._radar_scan_host(perfil)
-            return False
-
-        item["timer"] = GLib.timeout_add(minutos * 60 * 1000, _dispara)
-        u.setdefault("sched_itens", []).append(item)
-        self._radar_render_agendados()
-        u["sched_status"].set_text(
-            f"Scheduled: {nome} on {alvo} in {minutos} min ({len(u['sched_itens'])} total).")
+        item = self._radar_criar_agendado(nome, alvo, minutos)
+        if item is not None:
+            u["sched_status"].set_text(
+                f"Scheduled: {nome} on {alvo} in {minutos} min ({len(u['sched_itens'])} total).")
 
     def _pagina_radar(self):
         """Aba RADAR: dashboard de scans 100% nativo no overlay (Gtk4).
@@ -1742,6 +1828,7 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         u["sched_status"] = sched_status
         u["sched_list"] = sched_list
         u["sched_itens"] = []
+        self._radar_restaurar_agendados()
         hub_box.append(hub_lbl)
         exp_hub = Gtk.Expander(label="Hub status / export CSV")
         exp_hub.set_expanded(False)
