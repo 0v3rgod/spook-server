@@ -78,6 +78,12 @@ def _token_legado_ok(token: str) -> bool:
     return bool(TOKEN_SESSAO) and hmac.compare_digest(str(token or ''), str(TOKEN_SESSAO))
 
 
+def _token_mestre_ok() -> bool:
+    """So o token base gerencia tokens de dispositivo (emitir/listar/revogar)."""
+    auth = request.headers.get("Authorization", "")
+    return _token_legado_ok(auth.replace("Bearer ", "").strip())
+
+
 _IA_RATE = {}
 _IA_RATE_LOCK = threading.Lock()
 IA_RATE_MAX = int(os.environ.get('SPOOK_IA_RATE_MAX', '10'))
@@ -115,15 +121,32 @@ def _token_valido_em_geral(token: str) -> bool:
     return _token_legado_ok(tok)
 
 
-def _registrar_token_ativo(token: str, ttl_segundos: int = TOKEN_TTL_SEGUNDOS) -> str:
+def _registrar_token_ativo(token: str, ttl_segundos: int = TOKEN_TTL_SEGUNDOS,
+                           dispositivo: str = "") -> str:
     """Registra um token de sessao com data de expiracao e retorna expira_em ISO."""
     expira = datetime.now(timezone.utc).timestamp() + ttl_segundos
     expira_iso = datetime.fromtimestamp(expira, tz=timezone.utc).isoformat()
     with _TOKEN_LOCK:
         ativos = _carregar_tokens_ativos()
-        ativos[token] = {'expira_em': expira_iso, 'criado_em': datetime.now(timezone.utc).isoformat()}
+        ativos[token] = {'expira_em': expira_iso,
+                        'criado_em': datetime.now(timezone.utc).isoformat(),
+                        'dispositivo': str(dispositivo or '')[:60]}
         _salvar_tokens_ativos(ativos)
     return expira_iso
+
+
+def _revogar_token(token: str) -> bool:
+    """Invalida um token de dispositivo. O token mestre nao pode ser revogado aqui."""
+    tok = str(token or '').strip()
+    if not tok or _token_legado_ok(tok):
+        return False
+    with _TOKEN_LOCK:
+        ativos = _carregar_tokens_ativos()
+        if tok not in ativos:
+            return False
+        ativos.pop(tok, None)
+        _salvar_tokens_ativos(ativos)
+    return True
 
 
 def _rotacionar_token(token_antigo: str) -> tuple[str, str]:
@@ -133,9 +156,13 @@ def _rotacionar_token(token_antigo: str) -> tuple[str, str]:
     expira_iso = datetime.fromtimestamp(expira, tz=timezone.utc).isoformat()
     with _TOKEN_LOCK:
         ativos = _carregar_tokens_ativos()
+        dispositivo = ''
         if token_antigo and not _token_legado_ok(token_antigo):
-            ativos.pop(token_antigo, None)
-        ativos[novo] = {'expira_em': expira_iso, 'criado_em': datetime.now(timezone.utc).isoformat()}
+            info = ativos.pop(token_antigo, None) or {}
+            dispositivo = info.get('dispositivo', '')
+        ativos[novo] = {'expira_em': expira_iso,
+                        'criado_em': datetime.now(timezone.utc).isoformat(),
+                        'dispositivo': dispositivo}
         _salvar_tokens_ativos(ativos)
     return novo, expira_iso
 
@@ -2631,6 +2658,50 @@ def token_refresh_http():
         "expira_ts": expira_ts,
         "ttl_segundos": TOKEN_TTL_SEGUNDOS,
     }
+
+
+@app.route("/token/emitir", methods=["POST"])
+def token_emitir_http():
+    """Emite um token por dispositivo (exige o token mestre)."""
+    if not _token_mestre_ok():
+        return {"ok": False, "erro": "token mestre necessario"}, 401
+    d = request.get_json(silent=True) or {}
+    dispositivo = str(d.get("dispositivo") or "").strip()[:60]
+    try:
+        ttl = int(d.get("ttl_segundos") or TOKEN_TTL_SEGUNDOS)
+    except Exception:
+        ttl = TOKEN_TTL_SEGUNDOS
+    ttl = max(60, min(ttl, 365 * 24 * 3600))
+    novo = uuid.uuid4().hex
+    expira_iso = _registrar_token_ativo(novo, ttl, dispositivo)
+    return {"ok": True, "token": novo, "dispositivo": dispositivo,
+            "expira_em": expira_iso, "ttl_segundos": ttl}
+
+
+@app.route("/token/listar")
+def token_listar_http():
+    """Lista dispositivos com token ativo (token mascarado); exige o mestre."""
+    if not _token_mestre_ok():
+        return {"ok": False, "erro": "token mestre necessario"}, 401
+    with _TOKEN_LOCK:
+        ativos = _carregar_tokens_ativos()
+    itens = [{"dispositivo": i.get("dispositivo", ""),
+              "criado_em": i.get("criado_em"),
+              "expira_em": i.get("expira_em"),
+              "token": (t[:4] + "…" + t[-4:]) if len(t) >= 12 else "…"}
+             for t, i in ativos.items()]
+    itens.sort(key=lambda x: x.get("criado_em") or "")
+    return {"ok": True, "itens": itens}
+
+
+@app.route("/token/revogar", methods=["POST"])
+def token_revogar_http():
+    """Revoga um token de dispositivo; exige o token mestre."""
+    if not _token_mestre_ok():
+        return {"ok": False, "erro": "token mestre necessario"}, 401
+    d = request.get_json(silent=True) or {}
+    ok = _revogar_token(str(d.get("token") or ""))
+    return {"ok": ok, **({} if ok else {"erro": "token nao encontrado ou protegido"})}
 
 
 @app.route("/ia/provedores")

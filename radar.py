@@ -2052,6 +2052,70 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
             box.append(b)
         self._radar_janela("RADAR — export investigation", self._scroll(box), 520, 420)
 
+    def _radar_pdf(self, texto, destino):
+        """Gera um PDF simples (Courier 8pt) sem dependencia externa."""
+        trocas = {"·": "-", "→": "->", "─": "-", "★": "*", "⚠": "!", "…": "...",
+                  "≤": "<=", "≥": ">=", "“": '"', "”": '"', "‘": "'", "’": "'"}
+        linhas = []
+        for linha in str(texto or "").splitlines():
+            for original, simples in trocas.items():
+                linha = linha.replace(original, simples)
+            while len(linha) > 100:
+                linhas.append(linha[:100])
+                linha = "    " + linha[100:]
+            linhas.append(linha)
+        if not linhas:
+            linhas = [""]
+        por_pagina = 88
+        paginas = [linhas[i:i + por_pagina] for i in range(0, len(linhas), por_pagina)]
+        objs = []
+
+        def _add(corpo):
+            objs.append(corpo)
+            return len(objs)
+
+        catalogo = _add(None)
+        paginas_obj = _add(None)
+        fonte = _add("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>")
+        kids = []
+        for pagina in paginas:
+            fluxo = ["BT", "/F1 8 Tf", "10 TL", "36 806 Td"]
+            for linha in pagina:
+                esc = linha.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                fluxo.append("(%s) Tj T*" % esc)
+            fluxo.append("ET")
+            dados = "\n".join(fluxo).encode("latin-1", "replace")
+            sid = _add(b"<< /Length " + str(len(dados)).encode() + b" >>\nstream\n"
+                       + dados + b"\nendstream")
+            pid = _add("<< /Type /Page /Parent %d 0 R /MediaBox [0 0 595 842] "
+                       "/Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>"
+                       % (paginas_obj, fonte, sid))
+            kids.append(pid)
+        objs[catalogo - 1] = "<< /Type /Catalog /Pages %d 0 R >>" % paginas_obj
+        objs[paginas_obj - 1] = "<< /Type /Pages /Kids [%s] /Count %d >>" % (
+            " ".join("%d 0 R" % k for k in kids), len(kids))
+        saida = bytearray(b"%PDF-1.4\n")
+        offsets = [0]
+        for i, obj in enumerate(objs, 1):
+            offsets.append(len(saida))
+            if isinstance(obj, str):
+                obj = obj.encode("latin-1", "replace")
+            saida += ("%d 0 obj\n" % i).encode() + obj + b"\nendobj\n"
+        xref = len(saida)
+        saida += ("xref\n0 %d\n" % (len(objs) + 1)).encode()
+        saida += b"0000000000 65535 f \n"
+        for off in offsets[1:]:
+            saida += ("%010d 00000 n \n" % off).encode()
+        saida += ("trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n"
+                  % (len(objs) + 1, catalogo, xref)).encode()
+        try:
+            destino = Path(destino)
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_bytes(bytes(saida))
+            return True
+        except Exception:
+            return False
+
     def _radar_gerar_md(self, inv):
         self._radar_status(f"Building Markdown for {inv}…")
 
@@ -2091,7 +2155,10 @@ entry:focus, dropdown:focus { border-color: #FF4D9A; box-shadow: 0 0 0 3px rgba(
         try:
             destino.parent.mkdir(parents=True, exist_ok=True)
             destino.write_text("\n".join(linhas), encoding="utf-8")
-            self._radar_status(f"Markdown saved to {destino}")
+            pdf = destino.with_suffix(".pdf")
+            gerou_pdf = self._radar_pdf("\n".join(linhas), pdf)
+            self._radar_status(f"Markdown saved to {destino}"
+                               + (f" (+ PDF {pdf.name})" if gerou_pdf else ""))
         except Exception as e:
             self._radar_status(f"Failed to save Markdown: {e}")
         return False
