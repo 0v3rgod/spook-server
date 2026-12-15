@@ -1,5 +1,7 @@
 # SPOOK Server (Arch Linux)
 
+> **Relay de produção:** o serviço em produção é o `relay.py` deste repositório. O repositório `spook-relay` está em consolidação e ainda não deve ser tratado como fonte única.
+
 Servidor Flask + Socket.IO que roda no notebook Arch. Funções:
 
 1. **Bridge IA** — executa tool-calls vindos do relay (scans nmap/nikto/gobuster, comandos sistema, info)
