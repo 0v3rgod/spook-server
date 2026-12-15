@@ -6,6 +6,7 @@ preset nmap do item vencido (com guarda de escopo), grava o relatorio em
 ~/.local/state/spook/agendador/ e tenta envia-lo ao relay.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -98,7 +99,7 @@ def _executar(item):
                                      nome.replace(" ", "_"), alvo))
     _notificar("Rodando agendado: %s %s" % (nome, alvo))
     try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=TIMEOUT)
+        r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=TIMEOUT)
         corpo = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else "")
         rc = r.returncode
     except Exception as e:
