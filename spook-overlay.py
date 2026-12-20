@@ -50,7 +50,6 @@ if str(BASE) not in sys.path:
 
 import hub_store
 import hub_router
-from spook_leitor import SpookLeitorManager
 from spook_pad import SpookPadManager
 
 BATERIA_CELULAR = Path("/tmp/bateria_celular.txt")
@@ -243,11 +242,6 @@ CSS = """
   padding: 16px 18px;
 }
 .spook-section-title { font-size: 20px; font-weight: 700; color: #F4F1FF; }
-.spook-livros-sec {
-  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
-  font-size: 10px; font-weight: 700; color: #8A8F98;
-  margin-top: 4px;
-}
 .spook-card-title { font-size: 12px; font-weight: 700; color: #5CE1E6; }
 .spook-metric {
   font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
@@ -304,18 +298,6 @@ progressbar.spook-prog-pink > trough > progress { background: #FF4D9A; }
 .spook-ok { color: #5CE1E6; }
 .spook-warn { color: #FF7A45; }
 
-/* OPEN FILE / reader browser */
-.reader-path { font-size: 11px; font-family: "JetBrains Mono", monospace; color: #A78BFA; }
-.reader-hint { font-size: 11px; color: #B8B4C8; }
-button.reader-row { padding: 7px 10px; border-radius: 10px; background: #191722; border: 1px solid #2A2736; border-left: 3px solid #7C5CFF; }
-button.reader-row:hover { background: #221E33; border-left-color: #FF4D9A; }
-button.reader-row-folder { border-left-color: #FFB84D; }
-.reader-badge { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 6px; background: rgba(200,200,220,.12); color: #C8C8DC; }
-.reader-badge-pdf { background: rgba(255,77,154,.16); color: #FF4D9A; }
-.reader-badge-epub { background: rgba(92,225,230,.14); color: #5CE1E6; }
-.reader-size { font-size: 10px; color: #8A8F98; font-family: "JetBrains Mono", monospace; }
-.reader-count { color: #5CE1E6; font-weight: 700; }
-.reader-folder-ico { color: #FFB84D; font-size: 16px; }
 .spook-err { color: #FF5C6C; }
 .spook-ip-arch { color: #9CFF57; }
 .spook-ip-umbrel { color: #5CE1E6; }
@@ -955,9 +937,6 @@ class SpookOverlay(RadarMixin, Gtk.Application):
         pagina_hub = self._pagina_hub()
         self._pagina_hub_widget = pagina_hub
         tabs.append_page(pagina_hub, _aba_icone_texto("chat", "CHAT"))
-        self.leitor_mgr = SpookLeitorManager(self)
-        pagina_leitor = self.leitor_mgr.criar_pagina()
-        tabs.append_page(pagina_leitor, _aba_icone_texto("book", "READER"))
         # PAD: notas cross-device (robô: relay -> SPOOK_DADOS/pad)
         self.pad_mgr = SpookPadManager(self)
         self.pad_mgr.task_listar_cb = self._tarefas_pedir
@@ -980,7 +959,6 @@ class SpookOverlay(RadarMixin, Gtk.Application):
         pagina_radar = self._pagina_radar()
         tabs.append_page(pagina_radar, _aba_icone_texto("radar", "RADAR"))
         self._pagina_radar = pagina_radar
-        self._pagina_leitor = pagina_leitor
         self._pagina_pad = pagina_pad
         self._pagina_ia = pagina_ia
         self._tabs = tabs
@@ -1375,7 +1353,6 @@ class SpookOverlay(RadarMixin, Gtk.Application):
     _NAV_ICONS = {
         "home": "notebook",    # HOME = notebook (notebook+celular no app)
         "chat": "chat",        # CHAT = nuvem de conversa
-        "reader": "book",      # READER = livro
         "pad": "note",         # PAD = nota
         "galeria": "media",    # GALLERY = media
         "ghost": "ghost",      # SCANS = fantasminha

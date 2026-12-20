@@ -16,7 +16,7 @@ Servidor Flask + Socket.IO que roda no notebook Arch. Funções:
 
 ![Overlay GTK4 — aba IA](docs/screenshots/overlay-ia.png)
 
-O overlay é a janela sempre à mão no Arch: status do celular e do PC, chat, reader, pad e IA, além de notificações do relay.
+O overlay é a janela sempre à mão no Arch: status do celular e do PC, chat, pad e IA, além de notificações do relay.
 
 ## Componentes
 
@@ -185,7 +185,7 @@ Fora do escopo: comprometimento do Arch, do relay ou do token pareado. Nesses ca
 
 ## English summary
 
-**SPOOK Server** is the Arch-side half of the stack: a Flask + Socket.IO service that executes tool-calls from the AI (nmap/nikto/gobuster and system info), exposes commands, metrics and terminal over the tailnet, and runs a GTK4 overlay for chat, pad, reader and notifications. Media and reports are replicated to the Hub (Umbrel primary, Oracle reserve) and to Google Drive via rclone. Pairing is Ed25519-based, every socket/HTTP call needs the shared token, destructive commands are refused by the AI and confirmed by a human, and untrusted scan output is fenced before returning to the model.
+**SPOOK Server** is the Arch-side half of the stack: a Flask + Socket.IO service that executes tool-calls from the AI (nmap/nikto/gobuster and system info), exposes commands, metrics and terminal over the tailnet, and runs a GTK4 overlay for chat, pad and notifications. Media and reports are replicated to the Hub (Umbrel primary, Oracle reserve) and to Google Drive via rclone. Pairing is Ed25519-based, every socket/HTTP call needs the shared token, destructive commands are refused by the AI and confirmed by a human, and untrusted scan output is fenced before returning to the model.
 
 
 ## Hub Store (local-first, no cloud)
