@@ -1136,17 +1136,27 @@ def task_listar(dados=None):
 
 @socketio.on("task_nova")
 def task_criar(dados):
-    titulo = str((dados or {}).get("titulo", "")).strip()
+    dados = dados or {}
+    titulo = str(dados.get("titulo", "")).strip()
     if not titulo:
         return
-    due_date = (dados or {}).get("due_date")
+    due_date = dados.get("due_date")
+    extra = {
+        "prioridade": dados.get("prioridade"),
+        "notas": dados.get("notas"),
+        "recorrencia": dados.get("recorrencia"),
+    }
     try:
-        nova, lista = hub_store.criar_task(titulo, due_date=due_date or 0)
+        nova, lista = hub_store.criar_task(titulo, due_date=due_date or 0, **extra)
         emit("task_nova", nova, broadcast=True)
         # Avisa o hub do Redmi
         try:
             if relay_bridge_sio and relay_bridge_sio.connected:
-                relay_bridge_sio.emit("task_nova", {"titulo": titulo, "due_date": due_date or 0})
+                relay_bridge_sio.emit("task_nova", {
+                    "titulo": titulo,
+                    "due_date": due_date or 0,
+                    **{k: v for k, v in extra.items() if v},
+                })
         except Exception: pass
     except Exception as e:
         emit("task_erro", {"erro": str(e)})
@@ -1160,13 +1170,38 @@ def task_atualizar(dados):
     feito = bool((dados or {}).get("feito", False))
     due_date = (dados or {}).get("due_date")
     try:
+        antes = {x.get("id") for x in hub_store.listar_tasks()}
         lista = hub_store.marcar_task(tid, feito, due_date=due_date)
         t = next((x for x in lista if x.get("id") == tid), {})
         emit("task_atualizada", t, broadcast=True)
+        # Recorrência: a próxima ocorrência nasceu agora, avisa todo mundo.
+        for nova in lista:
+            if nova.get("id") not in antes:
+                emit("task_nova", nova, broadcast=True)
         # Avisa o hub do Redmi
         try:
             if relay_bridge_sio and relay_bridge_sio.connected:
                 relay_bridge_sio.emit("task_atualizada", {"id": tid, "feito": feito, "due_date": due_date})
+        except Exception: pass
+    except Exception as e:
+        emit("task_erro", {"erro": str(e)})
+
+
+@socketio.on("task_meta")
+def task_meta(dados):
+    """Atualiza prioridade/notas/recorrência de uma task."""
+    dados = dados or {}
+    tid = str(dados.get("id", ""))
+    if not tid:
+        return
+    updates = {k: dados[k] for k in ("prioridade", "notas", "recorrencia") if k in dados}
+    try:
+        lista = hub_store.atualizar_task_meta(tid, updates)
+        t = next((x for x in lista if x.get("id") == tid), {})
+        emit("task_atualizada", t, broadcast=True)
+        try:
+            if relay_bridge_sio and relay_bridge_sio.connected:
+                relay_bridge_sio.emit("task_meta", {"id": tid, **updates})
         except Exception: pass
     except Exception as e:
         emit("task_erro", {"erro": str(e)})

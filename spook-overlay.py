@@ -965,6 +965,7 @@ class SpookOverlay(RadarMixin, Gtk.Application):
         self.pad_mgr.task_toggle_cb = self._tarefa_marcar
         self.pad_mgr.task_del_cb = self._tarefa_apagar
         self.pad_mgr.task_due_cb = self._tarefa_atualizar_due_date
+        self.pad_mgr.task_meta_cb = self._tarefa_atualizar_meta
         self.pad_mgr.finance_listar_cb = self._finance_pedir
         self.pad_mgr.finance_parcela_cb = self._finance_parcela_toggle
         pagina_pad = self.pad_mgr.criar_pagina()
@@ -1004,6 +1005,7 @@ class SpookOverlay(RadarMixin, Gtk.Application):
         self._atualizar()
         GLib.timeout_add_seconds(2, self._atualizar)
         GLib.timeout_add_seconds(6, self._merge_chat_espelho)
+        GLib.timeout_add_seconds(60, self._lembretes_tasks)
         teclado = Gtk.EventControllerKey()
         teclado.connect("key-pressed", self._tecla)
         janela.add_controller(teclado)
@@ -3541,6 +3543,105 @@ class SpookOverlay(RadarMixin, Gtk.Application):
         except Exception:
             pass
         self._bg(lambda: (hub_store.atualizar_task_due_date(task_id, due_date), self._tarefas_do_hub()))
+
+    def _tarefa_atualizar_meta(self, task_id, meta):
+        """Prioridade/notas/recorrência: reflete local e manda ao hub."""
+        meta = dict(meta or {})
+        try:
+            if task_id in self._tasks_cache:
+                t = dict(self._tasks_cache[task_id])
+                for campo in ("prioridade", "notas", "recorrencia"):
+                    if campo not in meta:
+                        continue
+                    valor = str(meta.get(campo) or "").strip()
+                    if valor:
+                        t[campo] = valor
+                    else:
+                        t.pop(campo, None)
+                self._tasks_cache[task_id] = t
+                self.pad_mgr.aplicar_tarefas(list(self._tasks_cache.values()))
+        except Exception:
+            pass
+        try:
+            if self.sio and getattr(self.sio, "connected", False):
+                self.sio.emit("task_meta", {"id": task_id, **meta})
+                return
+        except Exception:
+            pass
+
+        def _local():
+            hub_store.atualizar_task_meta(task_id, meta)
+            self._tarefas_do_hub()
+
+        self._bg(_local)
+
+    # ── LEMBRETES DE TAREFAS ──
+    def _arquivo_lembretes(self):
+        base = Path.home() / ".local" / "state" / "spook"
+        base.mkdir(parents=True, exist_ok=True)
+        return base / "tasks_lembretes.json"
+
+    def _ler_lembretes(self):
+        try:
+            return json.loads(self._arquivo_lembretes().read_text(encoding="utf-8")) or {}
+        except Exception:
+            return {}
+
+    def _lembretes_tasks(self):
+        """Avisa vencimentos no desktop: 24h antes e, nas últimas 8h, um
+        aviso por hora; aviso também na hora exata."""
+        try:
+            tasks = hub_store.listar_tasks()
+        except Exception:
+            return True
+        agora = int(time.time() * 1000)
+        estado = self._ler_lembretes()
+        original = dict(estado)
+        for t in tasks:
+            tid = t.get("id")
+            if not tid:
+                continue
+            due = int(t.get("due_date") or 0)
+            if not due or t.get("feito"):
+                continue
+            falta = due - agora
+            if falta <= 0:
+                fase = "agora"
+            elif falta <= 8 * 3_600_000:
+                fase = f"h{-(-falta // 3_600_000)}"  # horas restantes (arredonda p/ cima)
+            elif falta <= 24 * 3_600_000:
+                fase = "d1"
+            else:
+                continue
+            chave = f"{due}:{fase}"
+            if estado.get(tid) == chave:
+                continue
+            estado[tid] = chave
+            titulo = (t.get("titulo") or "Task")[:80]
+            if fase == "agora":
+                corpo = "Vence agora"
+            elif fase == "d1":
+                corpo = "Vence em menos de 24h"
+            else:
+                corpo = f"Faltam {fase[1:]}h"
+            try:
+                subprocess.Popen(
+                    ["notify-send", "-a", "spook tasks", "-u", "normal",
+                     "-h", f"string:x-canonical-private-synchronous:task-{tid}",
+                     f"{titulo} · {corpo}"],
+                    env=dict(os.environ),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            except Exception as e:
+                print(f"[OVERLAY] lembrete de task falhou: {e}", flush=True)
+        ids = {t.get("id") for t in tasks}
+        estado = {k: v for k, v in estado.items() if k in ids}
+        if estado != original:
+            try:
+                self._arquivo_lembretes().write_text(json.dumps(estado), encoding="utf-8")
+            except Exception:
+                pass
+        return True
 
     # ── FINANÇAS (dentro do PAD) ──
     def _finance_pedir(self):

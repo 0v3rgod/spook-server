@@ -246,6 +246,15 @@ button.pad-seg-on .pad-ico-list, button.pad-seg-on .pad-ico-cal { color: #FF4D9A
 .pad-task-chip-poco { color: #FF4D9A; background-color: rgba(255,77,154,0.14); }
 .pad-task-chip-arch { color: #5CE1E6; background-color: rgba(92,225,230,0.12); }
 .pad-task-vazio { font-size: 12px; color: #6E6A81; }
+.pad-task-prio-alta { color: #FF5C6C; background-color: rgba(255,92,108,0.14); }
+.pad-task-prio-media { color: #FFC400; background-color: rgba(255,196,0,0.12); }
+.pad-task-prio-baixa { color: #5CE1E6; background-color: rgba(92,225,230,0.10); }
+.pad-task-recor { color: #B44AFF; background-color: rgba(180,74,255,0.12); }
+.pad-task-notas { font-size: 11px; color: #A9A4BC; }
+.pad-task-grupo {
+  font-family: "JetBrains Mono", "JetBrainsMono NF", monospace;
+  font-size: 9px; font-weight: 700; color: #6E6A81; margin-top: 6px;
+}
 progressbar.pad-prog > trough {
   background: #241F31; border-radius: 999px; min-height: 4px; border: none;
 }
@@ -657,6 +666,8 @@ class SpookPadManager:
         self.task_toggle_cb = None
         self.task_del_cb = None
         self.task_due_cb = None
+        self.task_meta_cb = None
+        self._task_filtro = "open"  # all | open | done
         self.finance_listar_cb = None
         self.finance_parcela_cb = None
 
@@ -1340,6 +1351,18 @@ class SpookPadManager:
         self.prog_tasks.set_fraction(0.0)
         self.prog_tasks.set_show_text(False)
         caixa.append(self.prog_tasks)
+
+        # Filtros da lista: ALL | OPEN | DONE
+        filtros = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._task_filtro_btns = {}
+        for chave, rotulo in (("all", "ALL"), ("open", "OPEN"), ("done", "DONE")):
+            botao = Gtk.Button(label=rotulo)
+            botao.add_css_class("pad-seg-btn")
+            botao.connect("clicked", lambda _b, c=chave: self._definir_filtro_tarefas(c))
+            self._task_filtro_btns[chave] = botao
+            filtros.append(botao)
+        caixa.append(filtros)
+        self._atualizar_filtro_tarefas()
 
         linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.task_entry = Gtk.Entry()
@@ -3068,17 +3091,56 @@ class SpookPadManager:
         if callable(self.task_add_cb):
             self.task_add_cb(titulo)
 
+    _PRIO_ORDEM = {"alta": 0, "media": 1, "baixa": 2}
+
+    def _chave_task(self, t):
+        """Mesma ordem do hub: pendentes, com vencimento, prioridade, recentes."""
+        feito = bool(t.get("feito"))
+        due = _int(t.get("due_date") or t.get("dueDate"))
+        prio = self._PRIO_ORDEM.get(str(t.get("prioridade") or "").lower(), 1)
+        ts = _int(t.get("ts"))
+        if feito:
+            return (1, 0, 0, 0, -ts)
+        return (0, 0 if due else 1, due, prio, -ts)
+
+    @staticmethod
+    def _grupo_tarefa(t, agora):
+        if t.get("feito"):
+            return "DONE"
+        due = _int(t.get("due_date") or t.get("dueDate"))
+        if not due:
+            return "NO DATE"
+        if due < agora:
+            return "OVERDUE"
+        if datetime.datetime.fromtimestamp(due / 1000).date() == datetime.date.today():
+            return "TODAY"
+        return "UPCOMING"
+
+    def _agrupar_tarefas(self, tasks, agora):
+        ordem = ["OVERDUE", "TODAY", "UPCOMING", "NO DATE", "DONE"]
+        grupos = {g: [] for g in ordem}
+        for t in tasks:
+            grupos[self._grupo_tarefa(t, agora)].append(t)
+        return [(g, grupos[g]) for g in ordem]
+
+    def _definir_filtro_tarefas(self, chave):
+        self._task_filtro = chave
+        self._atualizar_filtro_tarefas()
+        self._render_tarefas()
+
+    def _atualizar_filtro_tarefas(self):
+        for chave, botao in getattr(self, "_task_filtro_btns", {}).items():
+            botao.remove_css_class("pad-seg-on")
+            if chave == getattr(self, "_task_filtro", "open"):
+                botao.add_css_class("pad-seg-on")
+
     def _render_tarefas(self):
         if self.tasks_box is None:
             return
         while (c := self.tasks_box.get_first_child()):
             self.tasks_box.remove(c)
 
-        tasks = sorted(
-            self.tasks,
-            key=lambda t: (_int(t.get("ts")), ),
-            reverse=True,
-        )
+        tasks = sorted(self.tasks, key=self._chave_task)
         feitas = sum(1 for t in tasks if t.get("feito"))
         if self.lbl_tasks is not None:
             self.lbl_tasks.set_text(
@@ -3088,7 +3150,15 @@ class SpookPadManager:
         if self.prog_tasks is not None:
             self.prog_tasks.set_fraction(feitas / len(tasks) if tasks else 0.0)
 
-        if not tasks:
+        filtro = getattr(self, "_task_filtro", "open")
+        if filtro == "open":
+            visiveis = [t for t in tasks if not t.get("feito")]
+        elif filtro == "done":
+            visiveis = [t for t in tasks if t.get("feito")]
+        else:
+            visiveis = list(tasks)
+
+        if not visiveis:
             vazio = Gtk.Label(
                 label="NO TASKS YET\n\ntype above and hit + ADD.\nthey also show on the phone PAD.",
                 justify=Gtk.Justification.CENTER,
@@ -3098,8 +3168,15 @@ class SpookPadManager:
             self.tasks_box.append(vazio)
             return
 
-        for t in tasks:
-            self.tasks_box.append(self._card_tarefa(t))
+        agora = int(time.time() * 1000)
+        for grupo, itens in self._agrupar_tarefas(visiveis, agora):
+            if not itens:
+                continue
+            cabecalho = Gtk.Label(label=grupo, xalign=0)
+            cabecalho.add_css_class("pad-task-grupo")
+            self.tasks_box.append(cabecalho)
+            for t in itens:
+                self.tasks_box.append(self._card_tarefa(t))
 
     def _card_tarefa(self, t):
         feito = bool(t.get("feito"))
@@ -3136,6 +3213,23 @@ class SpookPadManager:
         chip.add_css_class("pad-task-chip")
         chip.add_css_class("pad-task-chip-poco" if origem == "android" else "pad-task-chip-arch")
         meta.append(chip)
+
+        prio = str(t.get("prioridade") or "").lower()
+        if prio in ("alta", "media", "baixa"):
+            prio_lbl = Gtk.Label(label={"alta": "HIGH", "media": "MED", "baixa": "LOW"}[prio])
+            prio_lbl.add_css_class("pad-task-chip")
+            prio_lbl.add_css_class(f"pad-task-prio-{prio}")
+            meta.append(prio_lbl)
+
+        recor = str(t.get("recorrencia") or "").lower()
+        if recor:
+            rec_lbl = Gtk.Label(
+                label={"diaria": "DAILY", "semanal": "WEEKLY"}.get(recor, recor.upper())
+            )
+            rec_lbl.add_css_class("pad-task-chip")
+            rec_lbl.add_css_class("pad-task-recor")
+            meta.append(rec_lbl)
+
         quando = Gtk.Label(label=carimbo(_int(t.get("ts"))), xalign=0)
         quando.add_css_class("pad-task-meta")
         meta.append(quando)
@@ -3161,7 +3255,26 @@ class SpookPadManager:
                 pass
 
         conteudo.append(meta)
+
+        notas = (t.get("notas") or "").strip()
+        if notas:
+            notas_lbl = Gtk.Label(
+                label=notas[:160] + ("…" if len(notas) > 160 else ""),
+                xalign=0,
+                wrap=True,
+            )
+            notas_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            notas_lbl.add_css_class("pad-task-notas")
+            conteudo.append(notas_lbl)
         card.append(conteudo)
+
+        # Editar prioridade / recorrência / notas
+        edit_btn = Gtk.Button()
+        edit_btn.add_css_class("spook-btn")
+        edit_btn.set_tooltip_text("Edit task")
+        edit_btn.set_child(self._icone_msi("\ue3c9", "fin-ico-check"))
+        edit_btn.connect("clicked", lambda *_: self._abrir_task_meta_dialog(t))
+        card.append(edit_btn)
 
         # Botão para definir/editar vencimento (Icons.Filled.DateRange do app)
         cal_btn = Gtk.Button()
@@ -4465,4 +4578,93 @@ class SpookPadManager:
                 self.task_due_cb(task.get("id"), due_ms)
         except Exception as erro:
             print(f"[PAD] due date: {erro}", flush=True)
+        win.close()
+
+    def _abrir_task_meta_dialog(self, task):
+        """Edita prioridade, recorrência e notas de uma task."""
+        win = Gtk.Window(title="EDIT TASK", transient_for=self.app.janela, modal=True)
+        win.set_default_size(340, 420)
+
+        caixa = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        caixa.add_css_class("spook-root")
+        caixa.set_margin_top(16)
+        caixa.set_margin_bottom(16)
+        caixa.set_margin_start(16)
+        caixa.set_margin_end(16)
+
+        titulo = Gtk.Label(
+            label=(task.get("titulo") or task.get("title") or "Task")[:80], xalign=0
+        )
+        titulo.add_css_class("spook-title")
+        titulo.set_wrap(True)
+        caixa.append(titulo)
+
+        lbl_prio = Gtk.Label(label="PRIORITY", xalign=0)
+        lbl_prio.add_css_class("horas-mini")
+        caixa.append(lbl_prio)
+        dd_prio = Gtk.DropDown.new_from_strings(["alta", "media", "baixa"])
+        dd_prio.set_selected(
+            {"alta": 0, "media": 1, "baixa": 2}.get(
+                str(task.get("prioridade") or "media").lower(), 1
+            )
+        )
+        dd_prio.add_css_class("spook-input")
+        caixa.append(dd_prio)
+
+        lbl_rec = Gtk.Label(label="REPEAT", xalign=0)
+        lbl_rec.add_css_class("horas-mini")
+        caixa.append(lbl_rec)
+        dd_rec = Gtk.DropDown.new_from_strings(["none", "diaria", "semanal"])
+        dd_rec.set_selected(
+            {"": 0, "diaria": 1, "semanal": 2}.get(
+                str(task.get("recorrencia") or "").lower(), 0
+            )
+        )
+        dd_rec.add_css_class("spook-input")
+        caixa.append(dd_rec)
+
+        lbl_notas = Gtk.Label(label="NOTES", xalign=0)
+        lbl_notas.add_css_class("horas-mini")
+        caixa.append(lbl_notas)
+        tv = Gtk.TextView()
+        tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        tv.add_css_class("spook-input")
+        tv.get_buffer().set_text(task.get("notas") or "")
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        scroll.set_child(tv)
+        caixa.append(scroll)
+
+        linha = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        linha.set_halign(Gtk.Align.END)
+
+        btn_cancel = Gtk.Button(label="CANCEL")
+        btn_cancel.add_css_class("spook-btn")
+        btn_cancel.connect("clicked", lambda *_: win.close())
+        linha.append(btn_cancel)
+
+        btn_save = Gtk.Button(label="SAVE")
+        btn_save.add_css_class("spook-btn")
+        btn_save.add_css_class("spook-accent")
+        btn_save.connect("clicked", lambda *_: self._task_meta_confirm(win, task, dd_prio, dd_rec, tv))
+        linha.append(btn_save)
+
+        caixa.append(linha)
+        win.set_child(caixa)
+        win.present()
+
+    def _task_meta_confirm(self, win, task, dd_prio, dd_rec, tv):
+        try:
+            meta = {
+                "prioridade": ["alta", "media", "baixa"][dd_prio.get_selected()],
+                "recorrencia": ["", "diaria", "semanal"][dd_rec.get_selected()],
+            }
+            buf = tv.get_buffer()
+            inicio, fim = buf.get_bounds()
+            meta["notas"] = buf.get_text(inicio, fim, True).strip()
+            if callable(self.task_meta_cb):
+                self.task_meta_cb(task.get("id"), meta)
+        except Exception as erro:
+            print(f"[PAD] task meta: {erro}", flush=True)
         win.close()

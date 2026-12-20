@@ -265,8 +265,25 @@ def _gravar_task_local(task):
     _write_json_atomic(_TASKS_DIR / f"{task['id']}.json", task)
 
 
+_PRIO_ORDEM = {"alta": 0, "media": 1, "baixa": 2}
+_RECORRENCIA_MS = {"diaria": 86_400_000, "semanal": 604_800_000}
+_CAMPOS_META = ("prioridade", "notas", "recorrencia")
+
+
+def _chave_task(t):
+    """Pendentes primeiro; com vencimento antes de sem vencimento; atrasadas /
+    mais próximas primeiro; prioridade desempata; por fim as mais recentes."""
+    feito = bool(t.get("feito"))
+    due = int(t.get("due_date") or 0)
+    prio = _PRIO_ORDEM.get(str(t.get("prioridade") or "").lower(), 1)
+    ts = int(t.get("ts") or 0)
+    if feito:
+        return (1, 0, 0, 0, -ts)
+    return (0, 0 if due else 1, due, prio, -ts)
+
+
 def _sorted_tasks(merged: dict):
-    return sorted(merged.values(), key=lambda t: (t.get("feito", False), -t.get("ts", 0)))
+    return sorted(merged.values(), key=_chave_task)
 
 
 def _carregar_todas_tasks_disco():
@@ -302,7 +319,7 @@ def salvar_tasks(tasks):
         _salvar_cache_tasks(locais)
 
 
-def criar_task(titulo, due_date=None, task_id=None):
+def criar_task(titulo, due_date=None, task_id=None, prioridade=None, notas=None, recorrencia=None):
     tid = str(task_id or "").strip() or str(uuid.uuid4())
     nova = {
         "id": tid,
@@ -313,6 +330,10 @@ def criar_task(titulo, due_date=None, task_id=None):
     }
     if due_date:
         nova["due_date"] = int(due_date)
+    for campo, valor in (("prioridade", prioridade), ("notas", notas), ("recorrencia", recorrencia)):
+        valor = str(valor or "").strip()
+        if valor:
+            nova[campo] = valor
     with _TASKS_LOCK:
         merged = _carregar_todas_tasks_disco()
         if tid in merged:
@@ -323,18 +344,73 @@ def criar_task(titulo, due_date=None, task_id=None):
     return nova, _sorted_tasks(merged)
 
 
+def _criar_proxima_recorrencia(merged, antiga):
+    """Cria a próxima ocorrência de uma task recorrente que acabou de ser
+    concluída. A nova due_date avança de período em período até o futuro."""
+    periodo = _RECORRENCIA_MS.get(str(antiga.get("recorrencia") or "").lower())
+    due = int(antiga.get("due_date") or 0)
+    if not periodo or not due:
+        return None
+    agora = int(time.time() * 1000)
+    proxima = due + periodo
+    while proxima <= agora:
+        proxima += periodo
+    nova = {
+        "id": str(uuid.uuid4()),
+        "titulo": antiga.get("titulo") or "",
+        "feito": False,
+        "criado_por": antiga.get("criado_por") or ORIGEM,
+        "ts": agora,
+        "due_date": proxima,
+    }
+    for campo in ("prioridade", "notas", "recorrencia"):
+        if antiga.get(campo):
+            nova[campo] = antiga[campo]
+    merged[nova["id"]] = nova
+    _gravar_task_local(nova)
+    return nova
+
+
 def marcar_task(task_id, feito, due_date=None):
     agora = int(time.time() * 1000)
     with _TASKS_LOCK:
         merged = _carregar_todas_tasks_disco()
         if task_id not in merged:
             return _sorted_tasks(merged)
+        antiga = merged[task_id]
         update = {"feito": bool(feito), "ts": agora}
         if due_date is not None and due_date:
             update["due_date"] = int(due_date)
-        merged[task_id] = {**merged[task_id], **update}
+        merged[task_id] = {**antiga, **update}
         _salvar_cache_tasks(merged)
         _gravar_task_local(merged[task_id])
+        if feito and not antiga.get("feito"):
+            if _criar_proxima_recorrencia(merged, antiga):
+                _salvar_cache_tasks(merged)
+    return _sorted_tasks(merged)
+
+
+def atualizar_task_meta(task_id, updates):
+    """Atualiza prioridade/notas/recorrência. Só mexe nos campos presentes em
+    `updates`; valor vazio remove o campo."""
+    agora = int(time.time() * 1000)
+    with _TASKS_LOCK:
+        merged = _carregar_todas_tasks_disco()
+        if task_id not in merged:
+            return _sorted_tasks(merged)
+        t = dict(merged[task_id])
+        for campo in _CAMPOS_META:
+            if campo not in (updates or {}):
+                continue
+            valor = str(updates.get(campo) or "").strip()
+            if valor:
+                t[campo] = valor
+            else:
+                t.pop(campo, None)
+        t["ts"] = agora
+        merged[task_id] = t
+        _salvar_cache_tasks(merged)
+        _gravar_task_local(t)
     return _sorted_tasks(merged)
 
 

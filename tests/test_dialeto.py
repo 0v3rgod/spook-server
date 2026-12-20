@@ -8,6 +8,7 @@ existem para quebrar aqui, no CI, em vez de no celular.
 
 import json
 import os
+import time
 from pathlib import Path
 
 import hub_store
@@ -79,6 +80,60 @@ def test_task_due_date_zero_remove_o_campo():
         x for x in hub_store.listar_tasks() if x["id"] == "task-limpar"
     )
     assert "due_date" not in t
+
+
+def test_task_meta_prioridade_notas_recorrencia():
+    hub_store.criar_task("meta", task_id="task-meta")
+    lista = hub_store.atualizar_task_meta(
+        "task-meta",
+        {"prioridade": "alta", "notas": "levar o cabo", "recorrencia": "semanal"},
+    )
+    t = next(x for x in lista if x["id"] == "task-meta")
+    assert t["prioridade"] == "alta"
+    assert t["notas"] == "levar o cabo"
+    assert t["recorrencia"] == "semanal"
+    json.dumps(t)
+
+
+def test_task_meta_vazia_remove_o_campo():
+    hub_store.criar_task("limpar meta", task_id="task-meta-limpar", prioridade="alta")
+    hub_store.atualizar_task_meta("task-meta-limpar", {"prioridade": ""})
+    t = next(
+        x for x in hub_store.listar_tasks() if x["id"] == "task-meta-limpar"
+    )
+    assert "prioridade" not in t
+
+
+def test_concluir_recorrente_cria_a_proxima_ocorrencia():
+    due = int(time.time() * 1000) + 3_600_000
+    hub_store.criar_task(
+        "repetir", due_date=due, task_id="task-repete", recorrencia="diaria"
+    )
+    lista = hub_store.marcar_task("task-repete", True)
+    antiga = next(x for x in lista if x["id"] == "task-repete")
+    assert antiga["feito"] is True
+    novas = [
+        x for x in lista
+        if x.get("recorrencia") == "diaria" and x["id"] != "task-repete" and not x.get("feito")
+    ]
+    assert len(novas) == 1
+    nova = novas[0]
+    assert nova["titulo"] == "repetir"
+    assert nova["due_date"] > due
+    assert nova["due_date"] > int(time.time() * 1000)
+
+
+def test_ordenacao_pendentes_por_vencimento_e_prioridade():
+    agora = int(time.time() * 1000)
+    hub_store.criar_task("ord sem data", task_id="ord-sem", prioridade="baixa")
+    hub_store.criar_task("ord amanha", due_date=agora + 86_400_000, task_id="ord-amanha")
+    hub_store.criar_task("ord atrasada", due_date=agora - 86_400_000, task_id="ord-atrasada")
+    hub_store.criar_task("ord feita", due_date=agora - 172_800_000, task_id="ord-feita")
+    hub_store.marcar_task("ord-feita", True)
+    ids = [t["id"] for t in hub_store.listar_tasks() if t["id"].startswith("ord-")]
+    assert ids.index("ord-atrasada") < ids.index("ord-amanha")
+    assert ids.index("ord-amanha") < ids.index("ord-sem")
+    assert ids.index("ord-sem") < ids.index("ord-feita")
 
 
 def test_relatorio_tem_os_campos_que_o_app_le():
